@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "start": "plan",
+  "steps": ["First change", "Second change"],
+  "nodes": [
+    {"id": "plan", "kind": "plan", "prompt": "Plan the requested change."},
+    {"id": "split", "kind": "split", "prompt": "Split the plan into independently verifiable steps."},
+    {"id": "explore", "kind": "agent", "prompt": "Inspect the current state before making changes."},
+    {"id": "execute", "kind": "agent", "prompt": "Implement the current plan step."},
+    {
+      "id": "test",
+      "kind": "command",
+      "prompt": "Read the command result and check whether the current step passed.",
+      "argv": ["sh", "-c", "printf 'verified\\n' >> checks.log && wc -l < checks.log"],
+      "on_failure": "stop",
+      "timeout_ms": 5000
+    },
+    {"id": "review", "kind": "agent", "prompt": "Review the change and test result."},
+    {"id": "record", "kind": "agent", "prompt": "Record a concise lesson with a pointer to evidence."},
+    {"id": "progress", "kind": "agent", "prompt": "Update the plan progress for the current step."},
+    {"id": "step_end", "kind": "step_end"},
+    {"id": "finish", "kind": "finish"}
+  ],
+  "edges": [
+    {"from": "plan", "to": "split", "when": "next"},
+    {"from": "split", "to": "explore", "when": "next"},
+    {"from": "explore", "to": "execute", "when": "next"},
+    {"from": "execute", "to": "test", "when": "next"},
+    {"from": "test", "to": "review", "when": "next"},
+    {"from": "review", "to": "record", "when": "next"},
+    {"from": "record", "to": "progress", "when": "next"},
+    {"from": "progress", "to": "step_end", "when": "next"},
+    {"from": "step_end", "to": "explore", "when": "more_steps"},
+    {"from": "step_end", "to": "finish", "when": "done"}
+  ]
+}

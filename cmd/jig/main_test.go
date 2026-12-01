@@ -1,0 +1,335 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"jig/session"
+)
+
+func TestCLI(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "jig")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build Jig: %v\n%s", err, out)
+	}
+
+	t.Run("integration errors remain machine readable", func(t *testing.T) {
+		cli := newTestCLI(t, binary)
+		assertError(t, cli.result(t, 2, "session", "unknown"), "invalid_request")
+		assertError(t, cli.result(t, 2, "workflow", "unknown"), "invalid_request")
+		assertError(t, cli.result(t, 2, "session", "status", "--session", strings.Repeat("0", 32)), "not_found")
+	})
+
+	t.Run("two processes and pinned workflow", func(t *testing.T) {
+		cli := newTestCLI(t, binary)
+		config := cli.config
+		valid := cli.result(t, 0, "workflow", "validate", config)
+		if _, err := os.Stat(cli.db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("validation opened database: %v", err)
+		}
+		published := cli.result(t, 0, "workflow", "publish", config)
+		if valid.WorkflowVersion != published.WorkflowVersion {
+			t.Fatal("validation and publication versions differ")
+		}
+		start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+		assertState(t, start, "ready", 0, published.WorkflowVersion)
+		add := cli.result(t, 0, "session", "add", "--session", start.SessionID, "--revision", "0", "--text", "Run both steps.")
+		assertState(t, add, "ready", 1, published.WorkflowVersion)
+		if add.CheckpointID != start.CheckpointID {
+			t.Fatal("appending a message changed the checkpoint")
+		}
+		first := cli.advance(t, 0, "step", add)
+		assertState(t, first, "paused", 2, published.WorkflowVersion)
+		if first.CheckpointID == start.CheckpointID {
+			t.Fatal("first step did not commit a checkpoint")
+		}
+		paused := cli.result(t, 0, "session", "status", "--session", first.SessionID)
+		assertState(t, paused, "paused", 2, published.WorkflowVersion)
+		if paused.CheckpointID != first.CheckpointID {
+			t.Fatal("persisted pause has the wrong checkpoint")
+		}
+		cli.assertRuns(t, 1)
+		before := cli.events(t, first.SessionID)
+		assertNodeOrder(t, before, 1, "explore", "execute", "test", "review", "record", "progress", "step_end")
+
+		// Publish a different review prompt, then try publishing an invalid edge.
+		original := readTestFile(t, config)
+		later := bytes.ReplaceAll(original, []byte("Review the change and test result."), []byte("Review the next workflow."))
+		next := cli.result(t, 0, "workflow", "publish", writeTestFile(t, cli.dir, "next.json", later))
+		if next.WorkflowVersion == published.WorkflowVersion {
+			t.Fatal("changed prompt yielded the original version")
+		}
+		wrong := bytes.ReplaceAll(later, []byte("\"to\": \"explore\""), []byte("\"to\": \"missing\""))
+		rejected := cli.result(t, 2, "workflow", "publish", writeTestFile(t, cli.dir, "invalid.json", wrong))
+		assertError(t, rejected, "invalid_request")
+		newSession := cli.result(t, 0, "session", "create", "--workdir", t.TempDir())
+		assertState(t, newSession, "ready", 0, next.WorkflowVersion)
+		assertError(t, cli.advance(t, 3, "step", add), "conflict")
+		cli.assertRuns(t, 1)
+
+		second := cli.advance(t, 0, "resume", first)
+		assertState(t, second, "completed", 3, published.WorkflowVersion)
+		if second.CheckpointID == first.CheckpointID {
+			t.Fatal("second step did not commit a checkpoint")
+		}
+		cli.assertRuns(t, 2)
+		all := cli.events(t, first.SessionID)
+		assertNodeOrder(t, all, 2, "explore", "execute", "test", "review", "record", "progress", "step_end")
+		oldPrompts, commands, plans, splits := 0, 0, 0, 0
+		for i, event := range all {
+			if event.Seq != int64(i)+1 || event.SessionID != first.SessionID || event.WorkflowVersion != published.WorkflowVersion {
+				t.Fatalf("inconsistent event: %+v", event)
+			}
+			if event.NodeID == "review" && bytes.Contains(event.Data, []byte("Review the change and test result.")) {
+				oldPrompts++
+			}
+			switch event.Type {
+			case "plan":
+				plans++
+			case "split":
+				splits++
+			case "command":
+				commands++
+				var payload struct {
+					Result        struct{ Stdout string }
+					AgentResponse string `json:"agent_response"`
+				}
+				if err := json.Unmarshal(event.Data, &payload); err != nil || strings.TrimSpace(payload.Result.Stdout) != strconv.Itoa(event.Step) || payload.AgentResponse == "" {
+					t.Fatalf("command output missing for step %d: %s", event.Step, event.Data)
+				}
+			}
+		}
+		if oldPrompts != 2 || commands != 2 || plans != 1 || splits != 1 || all[len(all)-1].Type != "completed" {
+			t.Fatalf("old prompts=%d, commands=%d, plans=%d, splits=%d", oldPrompts, commands, plans, splits)
+		}
+		last := before[len(before)-1].Seq
+		got := cli.invoke(t, 0, "session", "events", "--format", "jsonl", "--session", second.SessionID, "--after", strconv.FormatInt(last, 10))
+		assertEventStream(t, got, last, all[len(all)-1].Seq, second)
+	})
+	t.Run("failed and uncertain commands", func(t *testing.T) {
+		cli := newTestCLI(t, binary)
+		cli.replaceCommand(t, "printf broken >&2; exit 17")
+		version := cli.result(t, 0, "workflow", "publish", cli.config).WorkflowVersion
+		start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+		failed := cli.advance(t, 1, "step", start)
+		assertState(t, failed, "failed", 1, version)
+		assertError(t, failed, "execution_error")
+		if failed.CheckpointID != start.CheckpointID {
+			t.Fatal("failed action advanced the checkpoint")
+		}
+		assertError(t, cli.advance(t, 2, "resume", failed), "invalid_request")
+		events := cli.events(t, start.SessionID)
+		assertNodeOrder(t, events, 1, "explore", "execute", "test")
+		if !slices.ContainsFunc(events, func(e session.Event) bool {
+			return e.Type == "command" && bytes.Contains(e.Data, []byte("\"exit_code\":17")) && bytes.Contains(e.Data, []byte("\"stderr\":\"broken\""))
+		}) {
+			t.Fatal("failed command outcome missing")
+		}
+
+		cli = newTestCLI(t, binary)
+		cli.replaceCommand(t, "printf 'verified\\n' >> checks.log; touch ready; for i in $(seq 1 250); do [ -e release ] && break; sleep .02; done; touch finished")
+		version = cli.result(t, 0, "workflow", "publish", cli.config).WorkflowVersion
+		start = cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+		first := cli.command(t, "session", "step", "--session", start.SessionID, "--revision", "0")
+		if err := first.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.WriteFile(filepath.Join(cli.dir, "release"), nil, 0o600)
+			if first.ProcessState == nil {
+				_ = first.Process.Kill()
+				_ = first.Wait()
+			}
+		})
+		waitForTestFile(t, filepath.Join(cli.dir, "ready"))
+		assertError(t, cli.advance(t, 3, "step", start), "conflict")
+		cli.assertRuns(t, 1)
+		if err := first.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.Wait(); err == nil {
+			t.Fatal("step process did not terminate by signal")
+		}
+		writeTestFile(t, cli.dir, "release", nil)
+		waitForTestFile(t, filepath.Join(cli.dir, "finished"))
+		pending := cli.advance(t, 4, "resume", start)
+		assertState(t, pending, "pending_confirmation", 1, version)
+		assertError(t, pending, "pending_confirmation")
+		if pending.CheckpointID != start.CheckpointID {
+			t.Fatal("unknown action outcome advanced the checkpoint")
+		}
+		assertState(t, cli.advance(t, 4, "resume", pending), "pending_confirmation", 1, version)
+		cli.assertRuns(t, 1)
+	})
+}
+
+type testCLI struct {
+	binary, db, config, dir string
+}
+
+func newTestCLI(t *testing.T, binary string) testCLI {
+	t.Helper()
+	dir := t.TempDir()
+	return testCLI{binary: binary, db: filepath.Join(dir, "state.db"), config: "../../examples/two-step.json", dir: dir}
+}
+
+func (cli *testCLI) replaceCommand(t *testing.T, script string) {
+	t.Helper()
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(readTestFile(t, cli.config), &config); err != nil {
+		t.Fatal(err)
+	}
+	var nodes []map[string]any
+	if err := json.Unmarshal(config["nodes"], &nodes); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range nodes {
+		if node["kind"] == "command" {
+			node["argv"] = []string{"sh", "-c", script}
+			break
+		}
+	}
+	config["nodes"], _ = json.Marshal(nodes)
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.config = writeTestFile(t, cli.dir, "workflow.json", data)
+}
+
+func (cli testCLI) command(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	return exec.CommandContext(t.Context(), cli.binary, append([]string{"--db", cli.db}, args...)...)
+}
+
+func (cli testCLI) invoke(t *testing.T, status int, args ...string) []byte {
+	t.Helper()
+	cmd := cli.command(t, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status {
+		t.Fatalf("%v = %v, want exit %d\nstdout=%s\nstderr=%s", args, err, status, stdout, &stderr)
+	}
+	return stdout
+}
+
+func (cli testCLI) result(t *testing.T, status int, args ...string) response {
+	t.Helper()
+	stdout := cli.invoke(t, status, args...)
+	var result response
+	if err := json.Unmarshal(stdout, &result); err != nil {
+		t.Fatalf("decode %v stdout %q: %v", args, stdout, err)
+	}
+	return result
+}
+
+func (cli testCLI) advance(t *testing.T, status int, verb string, prev response) response {
+	t.Helper()
+	return cli.result(t, status, "session", verb, "--session", prev.SessionID, "--revision", strconv.FormatInt(*prev.Revision, 10))
+}
+
+func (cli testCLI) events(t *testing.T, id string) []session.Event {
+	t.Helper()
+	result := cli.result(t, 0, "session", "events", "--session", id)
+	if result.Events == nil {
+		t.Fatal("events missing from response")
+	}
+	return *result.Events
+}
+
+func (cli testCLI) assertRuns(t *testing.T, n int) {
+	t.Helper()
+	got := readTestFile(t, filepath.Join(cli.dir, "checks.log"))
+	if string(got) != strings.Repeat("verified\n", n) {
+		t.Fatalf("want %d command runs, log is %q", n, got)
+	}
+}
+
+func assertState(t *testing.T, result response, status string, revision int64, version string) {
+	t.Helper()
+	if result.SessionID == "" || result.CheckpointID == "" || result.Status != status || result.Revision == nil || *result.Revision != revision || result.WorkflowVersion != version {
+		t.Fatalf("want %s revision %d workflow %q, got %+v", status, revision, version, result)
+	}
+}
+
+func assertError(t *testing.T, result response, code string) {
+	t.Helper()
+	if result.Error == nil || result.Error.Code != code {
+		t.Fatalf("want error %s, got %+v", code, result.Error)
+	}
+}
+
+func assertNodeOrder(t *testing.T, events []session.Event, step int, want ...string) {
+	t.Helper()
+	var got []string
+	for _, event := range events {
+		if event.Step == step && event.NodeID != "" && event.Type != "finished" {
+			got = append(got, event.NodeID)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("step %d nodes %v, want %v", step, got, want)
+	}
+}
+
+func assertEventStream(t *testing.T, output []byte, after, last int64, state response) {
+	t.Helper()
+	lines := bytes.Split(bytes.TrimSpace(output), []byte("\n"))
+	if len(lines) != int(last-after)+1 {
+		t.Fatalf("wrong JSONL length: %q", output)
+	}
+	for i, line := range lines[:len(lines)-1] {
+		var event session.Event
+		if err := json.Unmarshal(line, &event); err != nil || event.Seq != after+1+int64(i) || event.SessionID != state.SessionID {
+			t.Fatalf("invalid JSONL event %q: %v", line, err)
+		}
+	}
+	var final struct {
+		Type string `json:"type"`
+		response
+	}
+	if err := json.Unmarshal(lines[len(lines)-1], &final); err != nil || final.Type != "result" {
+		t.Fatalf("missing terminal JSONL result: %q", output)
+	}
+	assertState(t, final.response, state.Status, *state.Revision, state.WorkflowVersion)
+}
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func writeTestFile(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func waitForTestFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}

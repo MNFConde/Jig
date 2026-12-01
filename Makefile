@@ -3,7 +3,7 @@
 check: check-go check-web
 
 check-go:
-	@files="$$(gofmt -l cmd)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
+	@files="$$(gofmt -l *.go cmd session workflow tools)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
 	go vet ./...
 	go test ./...
 
