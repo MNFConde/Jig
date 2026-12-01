@@ -1,0 +1,31 @@
+---
+type: architecture
+status: draft
+summary: "Jig 核心、运行适配与各界面的依赖方向"
+updated: 2026-12-02
+---
+
+# 架构总纲
+
+CLI 和 HTTP 服务调用同一核心用例。TUI 可以调用本地用例或通过 HTTP 连接已有服务。浏览器编辑器通过独立临时服务读取、校验、发布配置。原生 GUI 后续可沿用服务边界。
+
+~~~mermaid
+flowchart LR
+    CLI --> Core[Go 核心]
+    TUI --> Core
+    TUI --> HTTP[可选 HTTP 服务]
+    HTTP --> Core
+    Browser[网页编辑器] --> Editor[临时编辑服务]
+    Editor --> Core
+    Core --> Graph[阶段调度适配]
+    Core --> Agent[Agent 和模型适配]
+    Core --> Store[SQLite 适配]
+~~~
+
+- 核心拥有工作流定义、计划步骤、会话修订和事件。核心契约采用 Jig 自己的数据类型。
+- 调度适配根据已校验的配置和 Agent 定义构建可执行图。若阶段 0 验证通过，首版使用 Eino Graph。Eino ADK 承担模型、工具和子 Agent 的调用。
+- SQLite 适配负责会话历史、分支、检查点、执行状态与发布版本。一次成功推进的状态和持久事件作为一个提交边界。
+- CLI 默认打开本地存储并直接执行单次请求。若已有服务同时访问同一存储，双方遵守相同的写入规则。HTTP 服务负责长连接与事件流。
+- 编辑器和运行方共用配置格式与核心校验逻辑。临时编辑服务及正式后端分别管理自己的监听器与生命周期。
+
+当前可运行入口是 `cmd/jig` 和 `web/`。核心及各运行适配随对应阶段建立。执行语义见[首版契约](contracts.md)。
