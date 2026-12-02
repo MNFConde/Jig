@@ -504,6 +504,7 @@ type commandEventData struct {
 	Prompt        string        `json:"prompt"`
 	AgentResponse string        `json:"agent_response"`
 	StepTitle     string        `json:"step_title,omitempty"`
+	StepID        string        `json:"step_id,omitempty"`
 }
 
 type stepCompletedData struct {
@@ -613,6 +614,10 @@ func callAgent(ctx context.Context, call *runCall, input AgentInput) (string, er
 	}
 	wrapped := fmt.Errorf("agent node %q: %w", input.NodeID, err)
 	call.setCallbackError(wrapped)
+	_ = call.appendEvent("callback_failed", input.NodeID, input.Step, struct {
+		StepID  string `json:"step_id,omitempty"`
+		Message string `json:"message"`
+	}{input.StepID, err.Error()})
 	return "", wrapped
 }
 
@@ -629,7 +634,7 @@ func runCommandNode(ctx context.Context, node Node) error {
 				result.Error = executeErr.Error()
 			}
 			if eventErr := call.appendEvent("command", node.ID, state.Step, commandEventData{
-				Result: result, Prompt: node.Prompt, AgentResponse: "", StepTitle: state.StepTitle,
+				Result: result, Prompt: node.Prompt, AgentResponse: "", StepTitle: state.StepTitle, StepID: state.StepID,
 			}); eventErr != nil {
 				call.setCallbackError(eventErr)
 				return eventErr
@@ -640,17 +645,18 @@ func runCommandNode(ctx context.Context, node Node) error {
 		}
 		resultForAgent := result
 		input := makeAgentInput(node, state.Step, state.StepTitle, state.Messages, &resultForAgent)
+		input.StepID, input.Plan = state.StepID, clonePlan(state.Plan)
 		response, agentErr := callAgent(ctx, call, input)
 		if agentErr != nil {
 			if eventErr := call.appendEvent("command", node.ID, state.Step, commandEventData{
-				Result: result, Prompt: node.Prompt, AgentResponse: "", StepTitle: state.StepTitle,
+				Result: result, Prompt: node.Prompt, AgentResponse: "", StepTitle: state.StepTitle, StepID: state.StepID,
 			}); eventErr != nil {
 				call.setCallbackError(errors.Join(agentErr, eventErr))
 			}
 			return agentErr
 		}
 		if err := call.appendEvent("command", node.ID, state.Step, commandEventData{
-			Result: result, Prompt: node.Prompt, AgentResponse: response, StepTitle: state.StepTitle,
+			Result: result, Prompt: node.Prompt, AgentResponse: response, StepTitle: state.StepTitle, StepID: state.StepID,
 		}); err != nil {
 			call.setCallbackError(err)
 			return err

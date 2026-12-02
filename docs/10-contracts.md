@@ -60,11 +60,17 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 
 阶段 2 直接执行 `argv`，配置可显式指定 shell。命令在绑定的工作目录运行，记录退出码、stdout、stderr 和截断状态。每个输出流保留前 64 KiB，启动错误或超时用退出码 `-1` 并附错误信息。结果先交给固定响应 Agent，再应用失败策略。`stop` 产生终态 `failed` 并保留之前的可恢复检查点。`pending_confirmation` 保留基准检查点，并禁止后续调用自动重试。显式确认和变更失败后的恢复策略留到阶段 3。SQLite 本地文件与按会话的系统锁用于短进程推进，连同数据库修订和所有权检查阻止并发写入。系统锁释放允许其他 Jig 进程接管，动作日志仍用于检测已经启动的外部进程。
 
-### 阶段 3 失败与恢复（待实现）
+### 阶段 3 失败与恢复
 
 模型超时或工具、子 Agent 回调失败时，后续进程能查到失败节点、关联步骤、原因和可执行的恢复操作。失败记录与最近一次已提交的检查点可分别查询，调用者可区分失败尝试和已完成的步骤。
 
-恢复时复用已有的拆分计划和动作结果。纯模型请求可重试。会产生外部写入的工具及子 Agent 遵守同一动作日志规则。结果未知且无法验证幂等性的动作进入 `pending_confirmation`。确认已有结果或明确要求重新执行时，调用者指定动作和预期会话修订。确认后的恢复使用已确认结果，同一修订上的重复请求只能生效一次。
+恢复时复用已接受的拆分计划和已落库动作结果。会产生外部写入的工具及子 Agent 遵守同一动作日志规则。结果未知且无法验证幂等性的动作进入 `pending_confirmation`。
+
+`session failure --session ID` 从同一已提交视图返回会话、失败节点和步骤、诊断事件、动作键及结果状态。`failure.recovery` 给出当前可执行的恢复操作。模型超时、模型请求失败、审查子 Agent 或只读工具失败，以及非法计划均可显式重试，诊断事件分别记录 `model_timeout`、`model_request_failed`、`specialist_failed`、`tool_failed` 或 `invalid_plan`。
+
+`session confirm --session ID --revision N --action KEY --result FILE` 接收校验通过的 `CommandResult` JSON。例如 `{"exit_code":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false}`。`session retry --session ID --revision N [--action KEY]` 可重试无外部副作用的模型及回调失败，或用动作键授权一次未知外部动作重跑。已知命令结果继续复用。按照 `on_failure: stop` 产生的命令失败保持终态。
+
+确认或重试递增修订，并恢复到初始检查点的 `ready` 或既有图检查点的 `paused`。后续 `session resume` 执行推进。同一修订上的确认或重试最多一个成功，过期修订返回 `conflict`。未知动作在确认结果或获得新执行授权后才可恢复。
 
 ## 事件与集成 CLI
 
@@ -73,7 +79,7 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 - 首版约定退出码 `0` 为指定操作成功（含按计划暂停），`1` 为执行或存储失败，`2` 为无效请求或不存在的资源，`3` 为并发冲突，`4` 为外部动作待确认。
 - 机器调用至少能读取返回的会话 ID、当前修订、检查点、工作流版本和状态，并将这些标识用于继续或分叉。
 
-### 阶段 2 命令
+### CLI 命令
 
 `--db PATH` 选择本地数据库，缺省使用 `$XDG_DATA_HOME/jig/state.db`，未配置时使用 `~/.local/share/jig/state.db`。默认 `--format json`，`session events` 同时支持 `--format jsonl`。可变更现有会话的命令必须提供 `--revision`。帮助和版本输出供终端阅读。
 
@@ -85,6 +91,9 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 | `session step`、`session resume` | `--session ID --revision N`。推进到一个完整步骤边界，返回 `paused`、`completed`、`failed` 或 `pending_confirmation`。 |
 | `session status` | `--session ID`，读取最后持久状态。 |
 | `session events` | `--session ID [--after N]`，按递增序号返回指定位置之后的事件。 |
+| `session failure` | `--session ID`，查询最近失败诊断、相关节点与步骤，以及动作结果状态。 |
+| `session confirm` | `--session ID --revision N --action KEY --result FILE`，记录校验通过的 `CommandResult` 并递增修订，不推进工作流。 |
+| `session retry` | `--session ID --revision N [--action KEY]`，授权纯模型失败重试，或显式授权未知外部动作重跑；不推进工作流。 |
 
 会话结果包含 `session_id`、`revision`、`checkpoint_id`、`workflow_version` 和 `status`。业务失败可附 `error`，含稳定的 `code` 和可读的 `message`。不存在会话、无效输入、并发冲突和待确认分别使用 `not_found`、`invalid_request`、`conflict` 和 `pending_confirmation`，其他执行失败使用 `execution_error`。事件包含 `seq`、`session_id`、`workflow_version`、`type`，可附 `node_id`、`step` 和 `data`。JSON 查询在会话结果上附 `events` 数组，JSONL 逐条输出事件，末行以 `type: "result"` 包装会话结果。`--after` 为独占游标。
 

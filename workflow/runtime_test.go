@@ -216,7 +216,7 @@ func TestCommandResultReachesAgentAndFailurePoliciesApply(t *testing.T) {
 	if result.Status != "failed" || result.Checkpoint != nil {
 		t.Fatalf("stop policy result = status %q, checkpoint bytes %d", result.Status, len(result.Checkpoint))
 	}
-	if commandInput.TestResult == nil || *commandInput.TestResult != want || commandInput.Prompt != "Review the command result." || commandInput.Step != 1 {
+	if commandInput.TestResult == nil || *commandInput.TestResult != want || commandInput.Prompt != "Review the command result." || commandInput.Step != 1 || commandInput.StepID != "step-1" || len(commandInput.Plan) != 2 || commandInput.Plan[0].ID != "step-1" {
 		t.Fatalf("agent did not receive exact command result: %+v", commandInput)
 	}
 	if got, expected := eventTypes(result.Events), []string{"plan", "split", "command"}; !reflect.DeepEqual(got, expected) {

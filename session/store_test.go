@@ -101,8 +101,8 @@ func TestVersionOneDatabaseMigratesToPlanTable(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
-		t.Fatalf("database schema version = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("database schema version = %d, want 3", version)
 	}
 	var count int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_plans'`).Scan(&count); err != nil {
@@ -110,6 +110,78 @@ func TestVersionOneDatabaseMigratesToPlanTable(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatal("session_plans table was not created during v1 migration")
+	}
+}
+
+func TestExplicitRetryAuthorizesOnlyNextResumeAndFencesRevision(t *testing.T) {
+	ctx := context.Background()
+	store, before := testStore(t)
+	attempt, err := store.Claim(ctx, before.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, launch, err := attempt.Action(ctx, "command:step-1"); err != nil || !launch {
+		t.Fatalf("initial action: launch=%v err=%v", launch, err)
+	}
+	if _, err := attempt.Commit(ctx, "pending_confirmation", nil, []Event{{Type: "pending_confirmation"}}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := store.Retry(ctx, before.ID, 1, "command:step-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Revision != 2 || recovered.Status != "ready" {
+		t.Fatalf("retry recovery = %+v", recovered)
+	}
+	if _, err := store.Retry(ctx, before.ID, 1, "command:step-1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate recovery = %v, want conflict", err)
+	}
+	resume, err := store.Claim(ctx, before.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resume.Close()
+	if _, launch, err := resume.Action(ctx, "command:step-1"); err != nil || !launch {
+		t.Fatalf("explicit retry launch=%v err=%v", launch, err)
+	}
+}
+
+func TestExplicitConfirmationStoresValidatedResult(t *testing.T) {
+	ctx := context.Background()
+	store, before := testStore(t)
+	attempt, err := store.Claim(ctx, before.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := attempt.Action(ctx, "command:step-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attempt.Commit(ctx, "pending_confirmation", nil, []Event{{Type: "pending_confirmation"}}); err != nil {
+		t.Fatal(err)
+	}
+	known := []byte(`{"exit_code":7,"stdout":"out","stderr":"err","stdout_truncated":false,"stderr_truncated":true}`)
+	unknown := []byte(`{"exit_code":null,"stdout":"out","stderr":"err","stdout_truncated":false,"stderr_truncated":true}`)
+	if _, err := store.Confirm(ctx, before.ID, 1, "command:step-1", unknown); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("confirmation with a null exit code = %v, want invalid request", err)
+	}
+	state, err := store.Confirm(ctx, before.ID, 1, "command:step-1", known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Revision != 2 {
+		t.Fatalf("confirmed revision = %d", state.Revision)
+	}
+	if _, err := store.Confirm(ctx, before.ID, 1, "command:step-1", known); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate confirmation = %v, want conflict", err)
+	}
+	resume, err := store.Claim(ctx, before.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resume.Close()
+	got, launch, err := resume.Action(ctx, "command:step-1")
+	if err != nil || launch || !bytes.Equal(got, known) {
+		t.Fatalf("confirmed action = %s launch=%v err=%v", got, launch, err)
 	}
 }
 

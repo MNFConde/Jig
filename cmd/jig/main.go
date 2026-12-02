@@ -38,6 +38,7 @@ type response struct {
 	Status          string           `json:"status"`
 	Diagnostic      string           `json:"diagnostic,omitempty"`
 	Events          *[]session.Event `json:"events,omitempty"`
+	Failure         *session.Failure `json:"failure,omitempty"`
 	Error           *responseError   `json:"error,omitempty"`
 }
 
@@ -200,6 +201,7 @@ func workflowCommands(open openService, wrap bindAction) *cobra.Command {
 
 func sessionCommands(open openService, wrap bindAction) *cobra.Command {
 	group := &cobra.Command{Use: "session", Short: "Create, advance and inspect sessions", Args: cobra.NoArgs, RunE: showHelp}
+	group.AddCommand(failureCommand(open, wrap), confirmCommand(open, wrap), retryCommand(open, wrap))
 	var directory string
 	create := &cobra.Command{Use: "create", Args: cobra.NoArgs}
 	create.Flags().StringVar(&directory, "workdir", ".", "working directory for configured commands")

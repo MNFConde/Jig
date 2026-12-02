@@ -30,6 +30,7 @@ updated: 2026-12-02
 | [阶段 2 CLI 验收](testing/phase2.md) | 跨进程验收和短进程性能预算。 |
 | [阶段 3 旧会话基线](testing/phase3-legacy.md) | 用阶段 2 CLI 重建用于兼容验收的暂停会话。 |
 | [模型适配真实验收](testing/phase3-model.md) | 本地 OpenAI-compatible 模型的跨进程步骤、工具调用与产物核对。 |
+| [失败与恢复验收](testing/phase3-recovery.md) | 模型与子 Agent 失败、动作确认和显式重试。 |
 | [执行清单](../todo.todo) | 当前可执行项目步骤。 |
 
 修改时先更新所属文档，再由其他文档链接引用。环境安装与检查命令见 [README](../README.md)。

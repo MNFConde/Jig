@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -110,8 +108,7 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 	if s == nil || s.db == nil || !validID(id) || expected < 0 {
 		return nil, invalid("store, valid session ID, and nonnegative revision are required")
 	}
-	lockName := sha256.Sum256([]byte(id))
-	lock, err := lockSession(filepath.Join(s.locksDir, hex.EncodeToString(lockName[:])+".lock"))
+	lock, err := s.lockSessionID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -226,11 +223,11 @@ func (a *Advance) Action(ctx context.Context, key string) ([]byte, bool, error) 
 		return nil, false, err
 	}
 	var result []byte
-	var hasResult int
+	var hasResult, retryAuthorized int
 	var resultType string
-	err = tx.QueryRowContext(ctx, `SELECT result, has_result, typeof(result) FROM action_journal
+	err = tx.QueryRowContext(ctx, `SELECT result, has_result, typeof(result), retry_authorized FROM action_journal
 		WHERE session_id = ? AND initial_checkpoint_id = ? AND action_key = ?`,
-		a.base.ID, a.base.CheckpointID, key).Scan(&result, &hasResult, &resultType)
+		a.base.ID, a.base.CheckpointID, key).Scan(&result, &hasResult, &resultType, &retryAuthorized)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO action_journal
 			(session_id, initial_checkpoint_id, action_key, result, has_result)
@@ -246,6 +243,15 @@ func (a *Advance) Action(ctx context.Context, key string) ([]byte, bool, error) 
 		return nil, false, databaseError("read action result", err)
 	}
 	if hasResult == 0 || resultType == "null" {
+		if retryAuthorized != 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE action_journal SET retry_authorized=0 WHERE session_id=? AND initial_checkpoint_id=? AND action_key=? AND has_result=0 AND retry_authorized=1`, a.base.ID, a.base.CheckpointID, key); err != nil {
+				return nil, false, databaseError("consume action retry authorization", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, false, databaseError("commit action retry authorization", err)
+			}
+			return nil, true, nil
+		}
 		return nil, false, ErrPending
 	}
 	if result == nil {

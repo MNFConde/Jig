@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +37,23 @@ type Session struct {
 	WorkDir         string `json:"-"`
 }
 
+// Failure describes the latest durable failure or unresolved action.
+type Failure struct {
+	Session  Session  `json:"-"`
+	Revision int64    `json:"revision"`
+	Status   string   `json:"status"`
+	Events   []Event  `json:"events"`
+	Actions  []Action `json:"actions,omitempty"`
+	Recovery []string `json:"recovery,omitempty"`
+}
+
+// Action is a durable external action whose result may require recovery.
+type Action struct {
+	Key       string          `json:"key"`
+	HasResult bool            `json:"has_result"`
+	Result    json.RawMessage `json:"result,omitempty"`
+}
+
 // Event is one ordered, durable session event.
 type Event struct {
 	Seq             int64           `json:"seq"`
@@ -51,6 +69,13 @@ type Event struct {
 type Store struct {
 	db       *sql.DB
 	locksDir string
+}
+
+// lockSessionID acquires the per-session OS lock used by all cross-process
+// mutations. History operations should use the same helper for fencing.
+func (s *Store) lockSessionID(id string) (*sessionFile, error) {
+	hash := sha256.Sum256([]byte(id))
+	return lockSession(filepath.Join(s.locksDir, hex.EncodeToString(hash[:])+".lock"))
 }
 
 // Open opens or initializes a version-1 session database. SQLite's immediate
@@ -324,6 +349,94 @@ func (s *Store) Events(ctx context.Context, id string, after int64) ([]Event, er
 	return events, nil
 }
 
+// Failure returns the latest failure-related events and action journal entries
+// associated with the current checkpoint. It is read-only across processes.
+func (s *Store) Failure(ctx context.Context, id string) (Failure, error) {
+	if err := checkContext(ctx); err != nil {
+		return Failure{}, err
+	}
+	if s == nil || s.db == nil || !validID(id) {
+		return Failure{}, invalid("store and valid session ID are required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Failure{}, databaseError("begin failure query", err)
+	}
+	defer tx.Rollback()
+	state, err := readSessionTx(ctx, tx, id)
+	if err != nil {
+		return Failure{}, err
+	}
+	var recoverySeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=? AND event_type='failure_recovery_requested'`, id).Scan(&recoverySeq); err != nil {
+		return Failure{}, databaseError("read recovery boundary", err)
+	}
+	filtered := make([]Event, 0, 1)
+	if state.Status == "failed" || state.Status == "pending_confirmation" {
+		query := `SELECT seq,session_id,workflow_version,event_type,node_id,step,data FROM events WHERE session_id=? AND seq>? AND event_type IN ('failure_diagnostic','model_failed','specialist_failed','invalid_plan') ORDER BY seq DESC LIMIT 1`
+		var latest Event
+		var node sql.NullString
+		var data []byte
+		err := tx.QueryRowContext(ctx, query, id, recoverySeq).Scan(&latest.Seq, &latest.SessionID, &latest.WorkflowVersion, &latest.Type, &node, &latest.Step, &data)
+		if errors.Is(err, sql.ErrNoRows) && state.Status == "pending_confirmation" {
+			err = tx.QueryRowContext(ctx, `SELECT seq,session_id,workflow_version,event_type,node_id,step,data FROM events WHERE session_id=? AND seq>? AND node_id IS NOT NULL ORDER BY seq DESC LIMIT 1`, id, recoverySeq).Scan(&latest.Seq, &latest.SessionID, &latest.WorkflowVersion, &latest.Type, &node, &latest.Step, &data)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Failure{}, databaseError("read latest failure event", err)
+		}
+		if err == nil {
+			if node.Valid {
+				latest.NodeID = node.String
+			}
+			if data != nil {
+				latest.Data = bytes.Clone(data)
+			}
+			filtered = append(filtered, latest)
+		}
+	}
+	result := Failure{Session: state, Revision: state.Revision, Status: state.Status, Events: filtered}
+	rows, err := tx.QueryContext(ctx, `SELECT action_key, result, has_result FROM action_journal WHERE session_id=? AND initial_checkpoint_id=? ORDER BY action_key`, id, state.CheckpointID)
+	if err != nil {
+		return Failure{}, databaseError("query failure actions", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item Action
+		var raw []byte
+		var has int
+		if err := rows.Scan(&item.Key, &raw, &has); err != nil {
+			return Failure{}, databaseError("read failure action", err)
+		}
+		item.HasResult = has != 0
+		if item.HasResult && json.Valid(raw) {
+			item.Result = bytes.Clone(raw)
+		}
+		result.Actions = append(result.Actions, item)
+		if state.Status == "pending_confirmation" && !item.HasResult {
+			result.Recovery = []string{"confirm", "retry"}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Failure{}, databaseError("iterate failure actions", err)
+	}
+	if err := rows.Close(); err != nil {
+		return Failure{}, databaseError("close failure actions", err)
+	}
+	if state.Status == "failed" && len(filtered) > 0 {
+		var detail struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(filtered[0].Data, &detail)
+		if retryableFailure(detail.Code) {
+			result.Recovery = []string{"retry"}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Failure{}, databaseError("commit failure query", err)
+	}
+	return result, nil
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -334,10 +447,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
 	}
-	if version > 2 {
-		return fmt.Errorf("session database schema version %d is newer than supported version 2", version)
+	if version > 3 {
+		return fmt.Errorf("session database schema version %d is newer than supported version 3", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		if err := tx.Commit(); err != nil {
 			return databaseError("finish session schema check", err)
 		}
@@ -401,7 +514,34 @@ func (s *Store) migrate(ctx context.Context) error {
 			return databaseError("create session schema", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
+	if version < 3 {
+		rows, err := tx.QueryContext(ctx, `PRAGMA table_info(action_journal)`)
+		if err != nil {
+			return databaseError("inspect action recovery schema", err)
+		}
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var def sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+				rows.Close()
+				return databaseError("inspect action recovery schema", err)
+			}
+			if name == "retry_authorized" {
+				found = true
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return databaseError("close action recovery schema", err)
+		}
+		if !found {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE action_journal ADD COLUMN retry_authorized INTEGER NOT NULL DEFAULT 0 CHECK(retry_authorized IN (0, 1))`); err != nil {
+				return databaseError("migrate action recovery state", err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 3`); err != nil {
 		return databaseError("set session schema version", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -440,29 +580,30 @@ func canonicalDatabasePath(path string) (string, error) {
 
 func readSession(ctx context.Context, db *sql.DB, id string) (Session, error) {
 	var result Session
-	err := db.QueryRowContext(ctx, `SELECT session_id, revision, checkpoint_id, workflow_version, status, work_dir
-		FROM sessions WHERE session_id = ?`, id).Scan(
-		&result.ID, &result.Revision, &result.CheckpointID, &result.WorkflowVersion, &result.Status, &result.WorkDir)
+	var raw []byte
+	err := db.QueryRowContext(ctx, `SELECT s.session_id, s.revision, s.checkpoint_id, s.workflow_version, s.status, s.work_dir,
+		CASE WHEN s.status IN ('failed', 'pending_confirmation') THEN (
+			SELECT e.data FROM events e
+			WHERE e.session_id = s.session_id AND e.event_type IN ('invalid_plan', 'failure_diagnostic')
+			  AND e.seq > COALESCE((SELECT MAX(r.seq) FROM events r
+			    WHERE r.session_id = s.session_id AND r.event_type = 'failure_recovery_requested'), 0)
+			ORDER BY e.seq DESC LIMIT 1
+		) END FROM sessions s WHERE s.session_id = ?`, id).Scan(
+		&result.ID, &result.Revision, &result.CheckpointID, &result.WorkflowVersion, &result.Status, &result.WorkDir, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, fmt.Errorf("session %q: %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return Session{}, databaseError("read session", err)
 	}
-	if result.Status == "failed" {
-		var raw []byte
-		if err := db.QueryRowContext(ctx, `SELECT data FROM events WHERE session_id=? AND event_type='invalid_plan' ORDER BY seq DESC LIMIT 1`, id).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Session{}, databaseError("read session diagnostic", err)
+	if len(raw) > 0 {
+		var diagnostic struct {
+			Message string `json:"message"`
 		}
-		if len(raw) > 0 {
-			var diagnostic struct {
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal(raw, &diagnostic); err != nil {
-				return Session{}, fmt.Errorf("decode session diagnostic: %w", err)
-			}
-			result.Diagnostic = diagnostic.Message
+		if err := json.Unmarshal(raw, &diagnostic); err != nil {
+			return Session{}, fmt.Errorf("decode session diagnostic: %w", err)
 		}
+		result.Diagnostic = diagnostic.Message
 	}
 	return result, nil
 }

@@ -26,6 +26,8 @@ import (
 var (
 	ErrModelTimeout = errors.New("model request timed out")
 	ErrSpecialist   = errors.New("specialist agent failed")
+	ErrModelRequest = errors.New("model request failed")
+	ErrReadTool     = errors.New("read-only tool failed")
 )
 
 const maxReadBytes = 64 * 1024
@@ -110,7 +112,7 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 				if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 					return "", fmt.Errorf("%w: node %s", ErrModelTimeout, input.NodeID)
 				}
-				return "", errors.New("model request failed")
+				return "", fmt.Errorf("%w: transport or response error", ErrModelRequest)
 			}
 			logObservation(input, time.Since(started), "ok", "")
 			return response.Content, nil
@@ -129,12 +131,16 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 					logObservation(input, time.Since(started), "error", "specialist_failed")
 					return "", fmt.Errorf("%w: node %s", ErrSpecialist, input.NodeID)
 				}
+				if errors.Is(event.Err, ErrReadTool) {
+					logObservation(input, time.Since(started), "error", "tool_failed")
+					return "", fmt.Errorf("%w: node %s", ErrReadTool, input.NodeID)
+				}
 				if errors.Is(callCtx.Err(), context.DeadlineExceeded) || errors.Is(event.Err, context.DeadlineExceeded) {
 					logObservation(input, time.Since(started), "error", "timeout")
 					return "", fmt.Errorf("%w: node %s", ErrModelTimeout, input.NodeID)
 				}
 				logObservation(input, time.Since(started), "error", "model_request_failed")
-				return "", errors.New("Eino agent execution failed")
+				return "", fmt.Errorf("%w: Eino agent execution failed", ErrModelRequest)
 			}
 			if event.AgentName != "jig_workflow_agent" || event.Output == nil || event.Output.MessageOutput == nil {
 				continue
@@ -203,30 +209,30 @@ func readFileTool(rootPath string) (tool.BaseTool, error) {
 			name := filepath.Clean(input.Path)
 			if name == "." || filepath.IsAbs(input.Path) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
 				failure = "path_outside_workdir"
-				return nil, errors.New("path must stay inside the working directory")
+				return nil, fmt.Errorf("%w: path must stay inside the working directory", ErrReadTool)
 			}
 			root, err := os.OpenRoot(rootPath)
 			if err != nil {
-				return nil, errors.New("working directory could not be opened")
+				return nil, fmt.Errorf("%w: working directory could not be opened", ErrReadTool)
 			}
 			defer root.Close()
 			file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			if err != nil {
-				return nil, errors.New("file could not be read")
+				return nil, fmt.Errorf("%w: file could not be read", ErrReadTool)
 			}
 			defer file.Close()
 			info, err := file.Stat()
 			if err != nil || !info.Mode().IsRegular() {
 				failure = "not_regular_file"
-				return nil, errors.New("path is not a regular file")
+				return nil, fmt.Errorf("%w: path is not a regular file", ErrReadTool)
 			}
 			content, err := io.ReadAll(io.LimitReader(file, maxReadBytes+1))
 			if err != nil {
-				return nil, errors.New("file could not be read")
+				return nil, fmt.Errorf("%w: file could not be read", ErrReadTool)
 			}
 			if len(content) > maxReadBytes {
 				failure = "file_too_large"
-				return nil, fmt.Errorf("file exceeds the %d-byte read limit", maxReadBytes)
+				return nil, fmt.Errorf("%w: file exceeds the %d-byte read limit", ErrReadTool, maxReadBytes)
 			}
 			byteCount, status, failure = len(content), "ok", ""
 			return &readOutput{Content: string(content)}, nil

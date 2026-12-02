@@ -4,11 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"jig/modeladapter"
 	"jig/workflow"
 )
 
@@ -62,6 +69,204 @@ func TestResumeReusesDurableCommandResult(t *testing.T) {
 	if err != nil || string(log) != "verified\n" {
 		t.Fatalf("expected one verification command execution: %q (%v)", log, err)
 	}
+}
+
+func TestTypedModelFailureIsDurableAndExplicitlyRetryable(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "state.db")
+	workDir := t.TempDir()
+	service, err := OpenWithAgent(ctx, db, func(ctx context.Context, input workflow.AgentInput) (string, error) {
+		if input.NodeID == "review" {
+			return "", fmt.Errorf("mock timeout: %w", modeladapter.ErrModelTimeout)
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishWorkflow(ctx, generatedPlanWorkflow(t)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(ctx, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := service.Advance(ctx, state.ID, state.Revision)
+	if !errors.Is(err, modeladapter.ErrModelTimeout) || failed.Status != "failed" || failed.Revision != 1 {
+		t.Fatalf("typed failure=%+v err=%v", failed, err)
+	}
+	failure, err := service.Failure(ctx, state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failure.Events) != 1 || failure.Events[0].NodeID != "review" || failure.Events[0].Step != 1 || !strings.Contains(string(failure.Events[0].Data), "model_timeout") {
+		t.Fatalf("failure diagnostic=%+v", failure)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service, err = OpenWithAgent(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	retry, err := service.Retry(ctx, state.ID, failed.Revision, "")
+	if err != nil || retry.Revision != 2 || retry.Status != "ready" {
+		t.Fatalf("retry=%+v err=%v", retry, err)
+	}
+	completed, err := service.Advance(ctx, state.ID, retry.Revision)
+	if err != nil || completed.Status != "completed" {
+		t.Fatalf("resumed=%+v err=%v", completed, err)
+	}
+}
+
+func TestInvalidPlanRetryClearsDisplayedDiagnostic(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "state.db")
+	service, err := OpenWithAgent(ctx, db, func(_ context.Context, input workflow.AgentInput) (string, error) {
+		if input.Kind == workflow.KindSplit {
+			return `{"steps":[]}`, nil
+		}
+		return "context", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if _, err := service.PublishWorkflow(ctx, generatedPlanWorkflow(t)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := service.Advance(ctx, state.ID, state.Revision)
+	if err == nil || failed.Status != "failed" || failed.Diagnostic == "" {
+		t.Fatalf("invalid plan=%+v err=%v", failed, err)
+	}
+	retried, err := service.Retry(ctx, state.ID, failed.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queried, err := service.Status(ctx, state.ID)
+	if err != nil || queried.Diagnostic != "" || retried.Diagnostic != "" {
+		t.Fatalf("diagnostic survived recovery: state=%+v err=%v", queried, err)
+	}
+}
+
+func TestModelHTTPTimeoutPersistsFailureThenRetryReusesPlan(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		text := string(body)
+		switch {
+		case strings.Contains(text, "Node: plan"):
+			writeMockModelMessage(w, "Planning complete.")
+		case strings.Contains(text, "Node: split"):
+			writeMockModelMessage(w, `{"steps":[{"id":"inspect","title":"Inspect"}]}`)
+		default:
+			if calls.Add(1) == 1 {
+				time.Sleep(100 * time.Millisecond)
+			}
+			writeMockModelMessage(w, "Reviewed.")
+		}
+	}))
+	defer server.Close()
+	db := filepath.Join(t.TempDir(), "state.db")
+	service, err := Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	definition := workflow.Definition{SchemaVersion: workflow.GeneratedPlanSchemaVersion, Start: "plan", Model: &workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 20}, Nodes: []workflow.Node{{ID: "plan", Kind: workflow.KindPlan, Prompt: "Plan the task."}, {ID: "split", Kind: workflow.KindSplit, Prompt: "Split the task."}, {ID: "review", Kind: workflow.KindAgent, Prompt: "Review the task."}, {ID: "step_end", Kind: workflow.KindStepEnd}, {ID: "finish", Kind: workflow.KindFinish}}, Edges: []workflow.Edge{{From: "plan", To: "split", When: workflow.WhenNext}, {From: "split", To: "review", When: workflow.WhenNext}, {From: "review", To: "step_end", When: workflow.WhenNext}, {From: "step_end", To: "review", When: workflow.WhenMoreSteps}, {From: "step_end", To: "finish", When: workflow.WhenDone}}}
+	raw, _ := json.Marshal(definition)
+	if _, err := service.PublishWorkflow(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := service.Advance(t.Context(), state.ID, state.Revision)
+	if !errors.Is(err, modeladapter.ErrModelTimeout) || failed.Status != "failed" {
+		t.Fatalf("timeout state=%+v err=%v", failed, err)
+	}
+	failure, err := service.Failure(t.Context(), state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failure.Events) != 1 || failure.Events[0].NodeID != "review" || failure.Events[0].Step != 1 {
+		t.Fatalf("timeout failure details=%+v", failure)
+	}
+	retry, err := service.Retry(t.Context(), state.ID, failed.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, err := service.Advance(t.Context(), state.ID, retry.Revision)
+	if err != nil || complete.Status != "completed" {
+		t.Fatalf("retry result=%+v err=%v", complete, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("review model calls=%d; expected one failed request and one retry", got)
+	}
+}
+
+func TestSpecialistHTTPFailureIsPersistedForRecovery(t *testing.T) {
+	var reviewCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		text := string(body)
+		switch {
+		case strings.Contains(text, "Node: plan"):
+			writeMockModelMessage(w, "Planning complete.")
+		case strings.Contains(text, "Node: split"):
+			writeMockModelMessage(w, `{"steps":[{"id":"inspect","title":"Inspect"}]}`)
+		case reviewCalls.Add(1) == 1:
+			writeMockToolCall(w, "jig_review_specialist", `{"request":"review"}`)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "mock specialist unavailable")
+		}
+	}))
+	defer server.Close()
+	db := filepath.Join(t.TempDir(), "state.db")
+	service, err := Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	definition := workflow.Definition{SchemaVersion: workflow.GeneratedPlanSchemaVersion, Start: "plan", Model: &workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 1000}, Nodes: []workflow.Node{{ID: "plan", Kind: workflow.KindPlan, Prompt: "Plan the task."}, {ID: "split", Kind: workflow.KindSplit, Prompt: "Split the task."}, {ID: "review", Kind: workflow.KindAgent, Prompt: "Review the task."}, {ID: "step_end", Kind: workflow.KindStepEnd}, {ID: "finish", Kind: workflow.KindFinish}}, Edges: []workflow.Edge{{From: "plan", To: "split", When: workflow.WhenNext}, {From: "split", To: "review", When: workflow.WhenNext}, {From: "review", To: "step_end", When: workflow.WhenNext}, {From: "step_end", To: "review", When: workflow.WhenMoreSteps}, {From: "step_end", To: "finish", When: workflow.WhenDone}}}
+	raw, _ := json.Marshal(definition)
+	if _, err := service.PublishWorkflow(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := service.Advance(t.Context(), state.ID, state.Revision)
+	if !errors.Is(err, modeladapter.ErrSpecialist) || failed.Status != "failed" {
+		t.Fatalf("specialist state=%+v err=%v", failed, err)
+	}
+	failure, err := service.Failure(t.Context(), state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failure.Events) != 1 || failure.Events[0].NodeID != "review" || !strings.Contains(string(failure.Events[0].Data), "specialist_failed") {
+		t.Fatalf("specialist diagnostic=%+v", failure)
+	}
+	if _, err := service.Retry(t.Context(), state.ID, failed.Revision, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeMockModelMessage(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": "mock", "object": "chat.completion", "created": 1, "model": "mock", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}}})
+}
+func writeMockToolCall(w http.ResponseWriter, name, args string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": "mock", "object": "chat.completion", "created": 1, "model": "mock", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": name, "arguments": args}}}}, "finish_reason": "tool_calls"}}})
 }
 
 func TestAcceptedPlanSurvivesProcessRestartBeforeCheckpoint(t *testing.T) {

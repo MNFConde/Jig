@@ -112,6 +112,16 @@ func (s *Service) Status(ctx context.Context, id string) (session.Session, error
 	return s.store.Status(ctx, id)
 }
 
+func (s *Service) Failure(ctx context.Context, id string) (session.Failure, error) {
+	return s.store.Failure(ctx, id)
+}
+func (s *Service) Confirm(ctx context.Context, id string, revision int64, key string, result []byte) (session.Session, error) {
+	return s.store.Confirm(ctx, id, revision, key, result)
+}
+func (s *Service) Retry(ctx context.Context, id string, revision int64, key string) (session.Session, error) {
+	return s.store.Retry(ctx, id, revision, key)
+}
+
 func (s *Service) ReadEvents(ctx context.Context, id string, after int64) (session.Session, []session.Event, error) {
 	if after < 0 {
 		return session.Session{}, nil, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
@@ -199,6 +209,30 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 			return committed, fmt.Errorf("%w: %s", ErrInvalidPlan, detail.Message)
 		}
 		if !errors.Is(runErr, session.ErrPending) {
+			if errors.Is(runErr, modeladapter.ErrModelTimeout) || errors.Is(runErr, modeladapter.ErrSpecialist) || errors.Is(runErr, modeladapter.ErrModelRequest) || errors.Is(runErr, modeladapter.ErrReadTool) {
+				code, message := "model_timeout", runErr.Error()
+				if errors.Is(runErr, modeladapter.ErrSpecialist) {
+					code = "specialist_failed"
+				}
+				if errors.Is(runErr, modeladapter.ErrModelRequest) {
+					code = "model_request_failed"
+				}
+				if errors.Is(runErr, modeladapter.ErrReadTool) {
+					code = "tool_failed"
+				}
+				failureEvent := diagnosticEvent(result.Events, code, message)
+				events := make([]session.Event, 0, len(result.Events)+2)
+				for _, event := range result.Events {
+					events = append(events, session.Event{Type: event.Type, NodeID: event.NodeID, Step: event.Step, Data: event.Data})
+				}
+				events = append(events, failureEvent, session.Event{Type: "failed"})
+				committed, commitErr := attempt.Commit(ctx, "failed", attempt.Checkpoint, events)
+				if commitErr != nil {
+					return state, commitErr
+				}
+				committed.Diagnostic = message
+				return committed, runErr
+			}
 			return state, runErr
 		}
 		result.Status = "pending_confirmation"
@@ -209,6 +243,13 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 			Type: event.Type, NodeID: event.NodeID, Step: event.Step, Data: event.Data,
 		})
 	}
+	if result.Status == "pending_confirmation" {
+		events = append(events, diagnosticEvent(result.Events, "pending_confirmation", "external action outcome is unknown; confirm its result or explicitly authorize retry"))
+	}
+	if result.Status == "failed" {
+		message := commandFailureMessage(result.Events)
+		events = append(events, diagnosticEvent(result.Events, "command_failed", message))
+	}
 	events = append(events, session.Event{Type: result.Status})
 	committed, err := attempt.Commit(ctx, result.Status, result.Checkpoint, events)
 	if err != nil {
@@ -218,7 +259,43 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 		return state, err
 	}
 	if committed.Status == "failed" {
-		return committed, errors.New("configured command failed and stopped the workflow")
+		return committed, errors.New(commandFailureMessage(result.Events))
 	}
 	return committed, runErr
+}
+
+func commandFailureMessage(events []workflow.Event) string {
+	if len(events) > 0 && events[len(events)-1].Type == "command" {
+		last := events[len(events)-1]
+		var detail struct {
+			Result workflow.CommandResult `json:"result"`
+			StepID string                 `json:"step_id"`
+		}
+		if json.Unmarshal(last.Data, &detail) == nil {
+			return fmt.Sprintf("command %s for step %s exited with code %d", last.NodeID, detail.StepID, detail.Result.ExitCode)
+		}
+	}
+	return "configured command failed and stopped the workflow"
+}
+
+func diagnosticEvent(events []workflow.Event, code, message string) session.Event {
+	var nodeID, stepID string
+	var step int
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].NodeID != "" {
+			nodeID, step = events[i].NodeID, events[i].Step
+			var data struct {
+				StepID string `json:"step_id"`
+			}
+			_ = json.Unmarshal(events[i].Data, &data)
+			stepID = data.StepID
+			break
+		}
+	}
+	data, _ := json.Marshal(struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		StepID  string `json:"step_id,omitempty"`
+	}{code, message, stepID})
+	return session.Event{Type: "failure_diagnostic", NodeID: nodeID, Step: step, Data: data}
 }

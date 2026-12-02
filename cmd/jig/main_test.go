@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,6 +132,7 @@ func TestCLI(t *testing.T) {
 			t.Fatal("failed action advanced the checkpoint")
 		}
 		assertError(t, cli.advance(t, 2, "resume", failed), "invalid_request")
+		assertError(t, cli.result(t, 2, "session", "retry", "--session", failed.SessionID, "--revision", "1"), "invalid_request")
 		events := cli.events(t, start.SessionID)
 		assertNodeOrder(t, events, 1, "explore", "execute", "test")
 		if !slices.ContainsFunc(events, func(e session.Event) bool {
@@ -163,6 +169,10 @@ func TestCLI(t *testing.T) {
 		waitForTestFile(t, filepath.Join(cli.dir, "finished"))
 		pending := cli.advance(t, 4, "resume", start)
 		assertState(t, pending, "pending_confirmation", 1, version)
+		failure := cli.result(t, 0, "session", "failure", "--session", start.SessionID)
+		if failure.Failure == nil || len(failure.Failure.Events) != 1 || failure.Failure.Events[0].NodeID != "test" || failure.Failure.Events[0].Step != 1 || len(failure.Failure.Actions) != 1 || failure.Failure.Actions[0].Key != "1:test" || !slices.Contains(failure.Failure.Recovery, "confirm") || !slices.Contains(failure.Failure.Recovery, "retry") {
+			t.Fatalf("failure query lost action fencing details: %+v", failure.Failure)
+		}
 		assertError(t, pending, "pending_confirmation")
 		if pending.CheckpointID != start.CheckpointID {
 			t.Fatal("unknown action outcome advanced the checkpoint")
@@ -170,6 +180,132 @@ func TestCLI(t *testing.T) {
 		assertState(t, cli.advance(t, 4, "resume", pending), "pending_confirmation", 1, version)
 		cli.assertRuns(t, 1)
 	})
+}
+
+func TestCLIConfirmAndRetryRecovery(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "jig")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build Jig: %v\n%s", err, out)
+	}
+	for _, mode := range []string{"confirm", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			cli := newTestCLI(t, binary)
+			cli.replaceCommand(t, "printf 'x\\n' >> checks.log; touch started; while [ ! -e release ]; do sleep .02; done")
+			version := cli.result(t, 0, "workflow", "publish", cli.config).WorkflowVersion
+			start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+			process := cli.command(t, "session", "step", "--session", start.SessionID, "--revision", "0")
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = os.WriteFile(filepath.Join(cli.dir, "release"), nil, 0600)
+				if process.ProcessState == nil {
+					_ = process.Process.Kill()
+					_ = process.Wait()
+				}
+			})
+			waitForTestFile(t, filepath.Join(cli.dir, "started"))
+			_ = process.Process.Kill()
+			_ = process.Wait()
+			writeTestFile(t, cli.dir, "release", nil)
+			pending := cli.advance(t, 4, "resume", start)
+			assertState(t, pending, "pending_confirmation", 1, version)
+			var recovered response
+			if mode == "confirm" {
+				path := writeTestFile(t, cli.dir, "result.json", []byte(`{"exit_code":0,"stdout":"verified","stderr":"","stdout_truncated":false,"stderr_truncated":false}`))
+				recovered = cli.result(t, 0, "session", "confirm", "--session", start.SessionID, "--revision", "1", "--action", "1:test", "--result", path)
+			} else {
+				recovered = cli.result(t, 0, "session", "retry", "--session", start.SessionID, "--revision", "1", "--action", "1:test")
+			}
+			assertState(t, recovered, "ready", 2, version)
+			assertError(t, cli.result(t, 3, "session", "retry", "--session", start.SessionID, "--revision", "1", "--action", "1:test"), "conflict")
+			advanced := cli.advance(t, 0, "resume", recovered)
+			assertState(t, advanced, "paused", 3, version)
+			wantRuns := "x\n"
+			if mode == "retry" {
+				wantRuns += "x\n"
+			}
+			if got := string(readTestFile(t, filepath.Join(cli.dir, "checks.log"))); got != wantRuns {
+				t.Fatalf("actions ran unexpectedly, checks.log=%q", got)
+			}
+		})
+	}
+}
+
+func TestCLIReusesActionResultAfterKillBeforeCheckpoint(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "jig")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build Jig: %v\n%s", err, out)
+	}
+	cli := newTestCLI(t, binary)
+	var commandRequests atomic.Int32
+	blocked := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		text := string(body)
+		switch {
+		case strings.Contains(text, "Node: plan"):
+			writeCLIModelMessage(w, "Plan ready.")
+		case strings.Contains(text, "Node: split"):
+			writeCLIModelMessage(w, `{"steps":[{"id":"one","title":"One"}]}`)
+		case strings.Contains(text, "Node: check"):
+			if commandRequests.Add(1) == 1 {
+				select {
+				case blocked <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				return
+			}
+			writeCLIModelMessage(w, "Checked.")
+		default:
+			t.Errorf("unexpected model request: %s", text)
+			writeCLIModelMessage(w, "unexpected")
+		}
+	}))
+	defer server.Close()
+	cli.config = writeTestFile(t, cli.dir, "workflow.json", []byte(fmt.Sprintf(`{"schema_version":2,"start":"plan","model":{"model":"mock","base_url":%q,"timeout_ms":10000},"nodes":[{"id":"plan","kind":"plan","prompt":"Plan."},{"id":"split","kind":"split","prompt":"Split."},{"id":"check","kind":"command","prompt":"Review result.","argv":["sh","-c","printf 'ran\\n' >> action-count"],"on_failure":"stop","timeout_ms":5000},{"id":"step_end","kind":"step_end"},{"id":"finish","kind":"finish"}],"edges":[{"from":"plan","to":"split","when":"next"},{"from":"split","to":"check","when":"next"},{"from":"check","to":"step_end","when":"next"},{"from":"step_end","to":"check","when":"more_steps"},{"from":"step_end","to":"finish","when":"done"}]}`, server.URL+"/v1")))
+	version := cli.result(t, 0, "workflow", "publish", cli.config).WorkflowVersion
+	start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+	assertState(t, start, "ready", 0, version)
+	process := cli.command(t, "session", "step", "--session", start.SessionID, "--revision", "0")
+	process.Stdout = io.Discard
+	process.Stderr = io.Discard
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if process.ProcessState == nil {
+			_ = process.Process.Kill()
+			_ = process.Wait()
+		}
+	})
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("command model callback was not reached")
+	}
+	if got := string(readTestFile(t, filepath.Join(cli.dir, "action-count"))); got != "ran\n" {
+		t.Fatalf("command did not run exactly once before model callback: %q", got)
+	}
+	if err := process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = process.Wait()
+	if got := cli.advance(t, 0, "resume", start); got.Status != "completed" || *got.Revision != 1 {
+		t.Fatalf("new-process resume after post-result kill = %+v", got)
+	}
+	if got := string(readTestFile(t, filepath.Join(cli.dir, "action-count"))); got != "ran\n" {
+		t.Fatalf("durable command result was not reused: %q", got)
+	}
+	if commandRequests.Load() != 2 {
+		t.Fatalf("command review requests=%d; expected interrupted request plus resumed request", commandRequests.Load())
+	}
+}
+
+func writeCLIModelMessage(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": "mock", "object": "chat.completion", "created": 1, "model": "mock", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}}})
 }
 
 type testCLI struct {
@@ -273,7 +409,7 @@ func assertNodeOrder(t *testing.T, events []session.Event, step int, want ...str
 	t.Helper()
 	var got []string
 	for _, event := range events {
-		if event.Step == step && event.NodeID != "" && event.Type != "finished" {
+		if event.Step == step && event.NodeID != "" && event.Type != "finished" && event.Type != "failure_diagnostic" {
 			got = append(got, event.NodeID)
 		}
 	}

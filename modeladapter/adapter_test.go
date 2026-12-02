@@ -145,7 +145,7 @@ func TestSensitiveServerErrorIsSanitized(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = agent(context.Background(), workflow.AgentInput{NodeID: "phase", Kind: workflow.KindAgent})
-	if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "secret-in-header") {
+	if !errors.Is(err, ErrModelRequest) || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "secret-in-header") {
 		t.Fatalf("transport detail was not sanitized: %v", err)
 	}
 	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), "secret-in-header") {
@@ -183,7 +183,7 @@ func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
 	reader := baseTool.(tool.InvokableTool)
 	for _, path := range []string{"../outside.txt", "linked.txt", "pipe"} {
 		started := time.Now()
-		if _, err := reader.InvokableRun(context.Background(), fmt.Sprintf(`{"path":%q}`, path)); err == nil {
+		if _, err := reader.InvokableRun(context.Background(), fmt.Sprintf(`{"path":%q}`, path)); !errors.Is(err, ErrReadTool) {
 			t.Fatalf("expected %q to be rejected", path)
 		}
 		if time.Since(started) > time.Second {
