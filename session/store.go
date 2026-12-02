@@ -224,8 +224,8 @@ func (s *Store) Create(ctx context.Context, workDir string) (Session, error) {
 		VALUES(?, 0, ?, ?, 'ready', ?, '')`, id, checkpointID, active.String, workDir); err != nil {
 		return Session{}, databaseError("insert session", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph)
-		VALUES(?, ?, 0, NULL)`, id, checkpointID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, messages, status)
+		VALUES(?, ?, 0, NULL, '[]', 'ready')`, id, checkpointID); err != nil {
 		return Session{}, databaseError("insert initial checkpoint", err)
 	}
 	initialData, err := json.Marshal(struct {
@@ -447,10 +447,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
 	}
-	if version > 3 {
-		return fmt.Errorf("session database schema version %d is newer than supported version 3", version)
+	if version > 5 {
+		return fmt.Errorf("session database schema version %d is newer than supported version 5", version)
 	}
-	if version == 3 {
+	if version == 5 {
 		if err := tx.Commit(); err != nil {
 			return databaseError("finish session schema check", err)
 		}
@@ -480,6 +480,9 @@ func (s *Store) migrate(ctx context.Context) error {
 			checkpoint_id TEXT NOT NULL,
 			revision INTEGER NOT NULL CHECK(revision >= 0),
 			graph BLOB,
+			event_seq INTEGER NOT NULL DEFAULT 0,
+			messages BLOB NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'ready',
 			PRIMARY KEY(session_id, checkpoint_id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS events (
@@ -507,6 +510,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			steps BLOB,
 			plan_response TEXT NOT NULL DEFAULT '',
 			plan_context TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS checkpoint_plans (
+			session_id TEXT NOT NULL,
+			checkpoint_id TEXT NOT NULL,
+			workflow_version TEXT NOT NULL,
+			steps BLOB,
+			plan_response TEXT NOT NULL DEFAULT '',
+			plan_context TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(session_id,checkpoint_id),
+			FOREIGN KEY(session_id,checkpoint_id) REFERENCES checkpoints(session_id,checkpoint_id)
 		)`,
 	}
 	for _, statement := range statements {
@@ -541,7 +554,48 @@ func (s *Store) migrate(ctx context.Context) error {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 3`); err != nil {
+	if version < 4 {
+		columns := []struct{ name, ddl string }{{"event_seq", `ALTER TABLE checkpoints ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0`}, {"messages", `ALTER TABLE checkpoints ADD COLUMN messages BLOB NOT NULL DEFAULT '[]'`}, {"status", `ALTER TABLE checkpoints ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'`}}
+		for _, column := range columns {
+			rows, err := tx.QueryContext(ctx, `PRAGMA table_info(checkpoints)`)
+			if err != nil {
+				return databaseError("inspect checkpoint history schema", err)
+			}
+			found := false
+			for rows.Next() {
+				var cid, notnull, pk int
+				var name, typ string
+				var def sql.NullString
+				if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+					rows.Close()
+					return databaseError("inspect checkpoint history schema", err)
+				}
+				if name == column.name {
+					found = true
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return databaseError("close checkpoint history schema", err)
+			}
+			if !found {
+				if _, err := tx.ExecContext(ctx, column.ddl); err != nil {
+					return databaseError("migrate checkpoint history schema", err)
+				}
+			}
+		}
+		if version > 0 {
+			if err := backfillCheckpointHistory(ctx, tx); err != nil {
+				return err
+			}
+		}
+	}
+	if version < 5 && version > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)
+			SELECT p.session_id,s.checkpoint_id,p.workflow_version,p.steps,p.plan_response,p.plan_context FROM session_plans p JOIN sessions s ON s.session_id=p.session_id`); err != nil {
+			return databaseError("migrate session plans to checkpoint history", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 5`); err != nil {
 		return databaseError("set session schema version", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -710,4 +764,71 @@ func databaseError(operation string, err error) error {
 		return fmt.Errorf("%s: %w", operation, ErrConflict)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
+}
+
+func backfillCheckpointHistory(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT session_id,checkpoint_id FROM checkpoints WHERE revision>0 ORDER BY session_id,revision`)
+	if err != nil {
+		return databaseError("read legacy checkpoints", err)
+	}
+	type row struct{ session, id string }
+	items := []row{}
+	for rows.Next() {
+		var v row
+		if err := rows.Scan(&v.session, &v.id); err != nil {
+			rows.Close()
+			return databaseError("read legacy checkpoint", err)
+		}
+		items = append(items, v)
+	}
+	if err := rows.Close(); err != nil {
+		return databaseError("close legacy checkpoints", err)
+	}
+	seen := map[string]int{}
+	for _, item := range items {
+		offset := seen[item.session]
+		seen[item.session]++
+		var seq int64
+		var boundaryType string
+		err := tx.QueryRowContext(ctx, `SELECT seq,event_type FROM events WHERE session_id=? AND event_type IN ('step_paused','workflow_completed') ORDER BY seq LIMIT 1 OFFSET ?`, item.session, offset).Scan(&seq, &boundaryType)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return databaseError("find legacy checkpoint boundary", err)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			seq = 0
+			boundaryType = "step_paused"
+		}
+		status := "paused"
+		if boundaryType == "workflow_completed" {
+			status = "completed"
+		}
+		messageRows, err := tx.QueryContext(ctx, `SELECT data FROM events WHERE session_id=? AND event_type='message' AND seq<=? ORDER BY seq`, item.session, seq)
+		if err != nil {
+			return databaseError("read legacy checkpoint messages", err)
+		}
+		messages := []string{}
+		for messageRows.Next() {
+			var raw []byte
+			var m struct {
+				Text string `json:"text"`
+			}
+			if err := messageRows.Scan(&raw); err != nil {
+				messageRows.Close()
+				return databaseError("read legacy message", err)
+			}
+			if err := json.Unmarshal(raw, &m); err != nil {
+				messageRows.Close()
+				return fmt.Errorf("decode legacy message: %w", err)
+			}
+			messages = append(messages, m.Text)
+		}
+		if err := messageRows.Close(); err != nil {
+			return databaseError("close legacy messages", err)
+		}
+		encoded, _ := json.Marshal(messages)
+		if _, err := tx.ExecContext(ctx, `UPDATE checkpoints SET event_seq=?,messages=?,status=? WHERE session_id=? AND checkpoint_id=?`, seq, encoded, status, item.session, item.id); err != nil {
+			return databaseError("backfill legacy checkpoint", err)
+		}
+	}
+	return nil
 }

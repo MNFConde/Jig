@@ -101,8 +101,8 @@ func TestVersionOneDatabaseMigratesToPlanTable(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Fatalf("database schema version = %d, want 3", version)
+	if version != 5 {
+		t.Fatalf("database schema version = %d, want 5", version)
 	}
 	var count int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_plans'`).Scan(&count); err != nil {

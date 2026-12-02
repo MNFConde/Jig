@@ -299,3 +299,40 @@ func diagnosticEvent(events []workflow.Event, code, message string) session.Even
 	}{code, message, stepID})
 	return session.Event{Type: "failure_diagnostic", NodeID: nodeID, Step: step, Data: data}
 }
+
+// Checkpoints returns a session's immutable history checkpoints.
+func (s *Service) Checkpoints(ctx context.Context, id string) ([]session.Checkpoint, error) {
+	return s.store.Checkpoints(ctx, id)
+}
+
+// Rewind restores an existing checkpoint as a new revision while retaining all history.
+func (s *Service) Rewind(ctx context.Context, id string, revision int64, checkpoint string) (session.Session, error) {
+	return s.store.Rewind(ctx, id, revision, checkpoint)
+}
+
+// Fork creates a session from a checkpoint in a canonical independent directory.
+func (s *Service) Fork(ctx context.Context, id string, revision int64, checkpoint, workDir string) (session.Session, error) {
+	parent, err := s.store.Status(ctx, id)
+	if err != nil {
+		return session.Session{}, err
+	}
+	path, err := filepath.Abs(workDir)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
+	}
+	if !info.IsDir() {
+		return session.Session{}, fmt.Errorf("%w: work directory must be a directory", session.ErrInvalid)
+	}
+	if filepath.Clean(path) == filepath.Clean(parent.WorkDir) {
+		return session.Session{}, fmt.Errorf("%w: fork work directory must differ from source", session.ErrInvalid)
+	}
+	return s.store.Fork(ctx, id, revision, checkpoint, path)
+}

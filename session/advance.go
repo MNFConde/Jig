@@ -20,6 +20,7 @@ type Advance struct {
 	Session      Session
 	Checkpoint   []byte
 	Messages     []string
+	messageSeq   int64
 	Plan         []PlanStep
 	PlanResponse string
 	PlanContext  string
@@ -62,10 +63,10 @@ func (a *Advance) SavePlan(ctx context.Context, plan []PlanStep, response, planC
 	if err := a.assertOwnerTx(ctx, tx); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO session_plans(session_id, workflow_version, steps, plan_response, plan_context)
-		VALUES(?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET workflow_version=excluded.workflow_version,
+	_, err = tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id, checkpoint_id, workflow_version, steps, plan_response, plan_context)
+		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(session_id,checkpoint_id) DO UPDATE SET workflow_version=excluded.workflow_version,
 		steps=excluded.steps, plan_response=excluded.plan_response, plan_context=excluded.plan_context`,
-		a.base.ID, a.base.WorkflowVersion, encoded, response, planContext)
+		a.base.ID, a.base.CheckpointID, a.base.WorkflowVersion, encoded, response, planContext)
 	if err != nil {
 		return databaseError("persist session plan", err)
 	}
@@ -79,7 +80,12 @@ func (a *Advance) SavePlan(ctx context.Context, plan []PlanStep, response, planC
 func readPlanTx(ctx context.Context, tx *sql.Tx, id, version string) ([]PlanStep, string, string, error) {
 	var raw []byte
 	var storedVersion, response, contextText string
-	err := tx.QueryRowContext(ctx, `SELECT workflow_version, steps, plan_response, plan_context FROM session_plans WHERE session_id=?`, id).
+	var checkpointID string
+	err := tx.QueryRowContext(ctx, `SELECT checkpoint_id FROM sessions WHERE session_id=?`, id).Scan(&checkpointID)
+	if err != nil {
+		return nil, "", "", databaseError("read plan checkpoint", err)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT workflow_version, steps, plan_response, plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=?`, id, checkpointID).
 		Scan(&storedVersion, &raw, &response, &contextText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", "", nil
@@ -159,7 +165,7 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 	if err != nil {
 		return nil, err
 	}
-	messages, err := readMessagesTx(ctx, tx, id)
+	messages, messageSeq, err := readCheckpointMessagesTx(ctx, tx, id, current.CheckpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +180,7 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 		Session:    current,
 		Checkpoint: checkpoint,
 		Messages:   messages,
+		messageSeq: messageSeq,
 		store:      s,
 		base:       current,
 		token:      token,
@@ -367,9 +374,18 @@ func (a *Advance) Commit(ctx context.Context, status string, checkpoint []byte, 
 		return Session{}, ErrConflict
 	}
 	if newCheckpoint {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph)
-			VALUES(?, ?, ?, ?)`, a.base.ID, checkpointID, a.base.Revision+1, checkpoint); err != nil {
+		messages, err := json.Marshal(a.Messages)
+		if err != nil {
+			return Session{}, fmt.Errorf("encode checkpoint messages: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, event_seq, messages, status)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`, a.base.ID, checkpointID, a.base.Revision+1, checkpoint, a.messageSeq, messages, status); err != nil {
 			return Session{}, databaseError("insert session checkpoint", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)
+			SELECT session_id,?,workflow_version,steps,plan_response,plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=?
+			ON CONFLICT(session_id,checkpoint_id) DO NOTHING`, checkpointID, a.base.ID, a.base.CheckpointID); err != nil {
+			return Session{}, databaseError("copy checkpoint plan", err)
 		}
 	}
 	committed := a.base

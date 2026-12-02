@@ -180,6 +180,30 @@ func TestCLI(t *testing.T) {
 		assertState(t, cli.advance(t, 4, "resume", pending), "pending_confirmation", 1, version)
 		cli.assertRuns(t, 1)
 	})
+	t.Run("historical checkpoints can be rewound and forked", func(t *testing.T) {
+		cli := newTestCLI(t, binary)
+		version := cli.result(t, 0, "workflow", "publish", cli.config).WorkflowVersion
+		start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+		base := start.CheckpointID
+		_ = cli.result(t, 0, "session", "add", "--session", start.SessionID, "--revision", "0", "--text", "first")
+		_ = cli.result(t, 0, "session", "add", "--session", start.SessionID, "--revision", "1", "--text", "second")
+		checkpoints := cli.result(t, 0, "session", "checkpoints", "--session", start.SessionID)
+		if checkpoints.Checkpoints == nil || len(*checkpoints.Checkpoints) != 1 {
+			t.Fatalf("checkpoints=%+v", checkpoints.Checkpoints)
+		}
+		rewound := cli.result(t, 0, "session", "rewind", "--session", start.SessionID, "--revision", "2", "--checkpoint", base)
+		if rewound.Status != "ready" || rewound.Revision == nil || *rewound.Revision != 3 {
+			t.Fatalf("rewind=%+v", rewound)
+		}
+		if len(cli.events(t, start.SessionID)) < 4 {
+			t.Fatal("rewind removed original events")
+		}
+		fork := cli.result(t, 0, "session", "fork", "--session", start.SessionID, "--revision", "3", "--checkpoint", base, "--workdir", t.TempDir())
+		if fork.SessionID == start.SessionID || fork.WorkflowVersion != version || fork.Revision == nil || *fork.Revision != 0 {
+			t.Fatalf("fork=%+v", fork)
+		}
+	})
+
 }
 
 func TestCLIConfirmAndRetryRecovery(t *testing.T) {

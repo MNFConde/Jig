@@ -31,15 +31,16 @@ type options struct {
 }
 
 type response struct {
-	SessionID       string           `json:"session_id,omitempty"`
-	Revision        *int64           `json:"revision,omitempty"`
-	CheckpointID    string           `json:"checkpoint_id,omitempty"`
-	WorkflowVersion string           `json:"workflow_version,omitempty"`
-	Status          string           `json:"status"`
-	Diagnostic      string           `json:"diagnostic,omitempty"`
-	Events          *[]session.Event `json:"events,omitempty"`
-	Failure         *session.Failure `json:"failure,omitempty"`
-	Error           *responseError   `json:"error,omitempty"`
+	SessionID       string                `json:"session_id,omitempty"`
+	Revision        *int64                `json:"revision,omitempty"`
+	CheckpointID    string                `json:"checkpoint_id,omitempty"`
+	WorkflowVersion string                `json:"workflow_version,omitempty"`
+	Status          string                `json:"status"`
+	Diagnostic      string                `json:"diagnostic,omitempty"`
+	Events          *[]session.Event      `json:"events,omitempty"`
+	Checkpoints     *[]session.Checkpoint `json:"checkpoints,omitempty"`
+	Failure         *session.Failure      `json:"failure,omitempty"`
+	Error           *responseError        `json:"error,omitempty"`
 }
 
 type responseError struct {
@@ -266,5 +267,6 @@ func sessionCommands(open openService, wrap bindAction) *cobra.Command {
 		})
 		group.AddCommand(cmd)
 	}
+	group.AddCommand(historyCommands(open, wrap).Commands()...)
 	return group
 }

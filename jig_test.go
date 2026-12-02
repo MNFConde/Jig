@@ -120,6 +120,70 @@ func TestTypedModelFailureIsDurableAndExplicitlyRetryable(t *testing.T) {
 	}
 }
 
+func TestRewindPlanSurvivesModelFailureAndRetry(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "state.db")
+	splitCalls := 0
+	reviewCalls := 0
+	service, err := OpenWithAgent(ctx, db, func(_ context.Context, input workflow.AgentInput) (string, error) {
+		switch input.Kind {
+		case workflow.KindSplit:
+			splitCalls++
+			return `{"steps":[{"id":"one","title":"One"},{"id":"two","title":"Two"},{"id":"three","title":"Three"}]}`, nil
+		case workflow.KindAgent:
+			reviewCalls++
+			if reviewCalls == 3 || reviewCalls == 4 {
+				return "", fmt.Errorf("mock timeout: %w", modeladapter.ErrModelTimeout)
+			}
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishWorkflow(ctx, generatedPlanWorkflow(t)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Advance(ctx, state.ID, state.Revision)
+	if err != nil || first.Status != "paused" {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	second, err := service.Advance(ctx, first.ID, first.Revision)
+	if err != nil || second.Status != "paused" {
+		t.Fatalf("second=%+v err=%v", second, err)
+	}
+	failed, err := service.Advance(ctx, second.ID, second.Revision)
+	if !errors.Is(err, modeladapter.ErrModelTimeout) || failed.Status != "failed" {
+		t.Fatalf("third=%+v err=%v", failed, err)
+	}
+	rewound, err := service.Rewind(ctx, failed.ID, failed.Revision, second.CheckpointID)
+	if err != nil || rewound.Status != "paused" {
+		t.Fatalf("rewind=%+v err=%v", rewound, err)
+	}
+	failedAgain, err := service.Advance(ctx, rewound.ID, rewound.Revision)
+	if !errors.Is(err, modeladapter.ErrModelTimeout) || failedAgain.Status != "failed" {
+		t.Fatalf("retry attempt=%+v err=%v", failedAgain, err)
+	}
+	recovered, err := service.Retry(ctx, failedAgain.ID, failedAgain.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed, err := service.Advance(ctx, recovered.ID, recovered.Revision)
+	if err != nil || completed.Status != "completed" {
+		t.Fatalf("completed=%+v err=%v", completed, err)
+	}
+	if splitCalls != 1 {
+		t.Fatalf("split calls=%d; accepted plan was not reused", splitCalls)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInvalidPlanRetryClearsDisplayedDiagnostic(t *testing.T) {
 	ctx := t.Context()
 	db := filepath.Join(t.TempDir(), "state.db")
