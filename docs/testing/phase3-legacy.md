@@ -39,3 +39,15 @@ cat "$root/workdir/checks.log"
 暂停时已完成 1/2 个计划步骤。`workdir/checks.log` 含一行 `verified`，第一步的命令结果为退出码 0、stdout `1`。剩余计划步骤为 `Second change`，预期再运行一次配置中的命令（`checks.log` 总计应为 2 行）；阶段 3.8 用新 CLI 从 revision 2 恢复并核对版本和副作用。这里不预先恢复，以保留旧会话起点。
 
 构建和执行时 Sonic 因 Go 1.27.4 超出其支持版本范围发出兼容性警告，并回退到 `encoding/json`；CLI 构建与会话生成均成功。验证产物仅在临时目录，仓库中不保留生成的二进制、数据库、事件或工作目录。
+
+## 阶段 3.8 · 新版恢复兼容验收
+
+从仓库根目录运行以下脚本。脚本从阶段 2 提交重建旧 CLI 和暂停会话，再从当前 checkout 构建新版 CLI；两个 CLI 使用同一 SQLite 数据库。新版先发布内容不同的工作流，再通过新进程恢复旧会话。每次运行都会保留数据库、二进制、事件和工作目录到新的 `/tmp/jig-phase3-compat.*` 目录。
+
+```sh
+examples/run-phase3-legacy-compat.sh
+```
+
+脚本断言旧会话仍绑定阶段 2 版本、revision 2 的旧值在恢复后冲突、第二个计划步骤确实执行，且 `checks.log` 和持久 `command` 事件都恰好计数两次。
+
+预验收于 2026-12-03 在阶段 3.6 commit `3933fe8` 上通过（该实现已合入主仓 `5060d7b`）。旧版本为 `sha256:9580828396007ea7cfee27fb1e14743c6e47ffd0907eaa35a451acdd7307c54a`，另行激活的版本为 `sha256:1d3b1bd099b00513bf3775c9f0882663313a315cb8f54378ae9fb44cce56d3e9`；旧会话恢复为 `completed`、revision 3，动作总数为 2，旧 revision 返回冲突退出码 3。产物位于 `/tmp/jig-phase3-compat.5i8vGZ`。阶段 3.7 合入后必须在最终 checkout 重跑此脚本，再更新本记录和执行清单。
