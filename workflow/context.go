@@ -160,6 +160,28 @@ func contextTexts(values []ContextMessage) []string {
 	return result
 }
 
+func contextSourceSet(values []ContextMessage) map[int64]bool {
+	result := make(map[int64]bool)
+	for _, item := range values {
+		if item.Kind == ContextUser && item.SourceSeq > 0 {
+			result[item.SourceSeq] = true
+		}
+		for _, seq := range item.Sources {
+			if seq > 0 {
+				result[seq] = true
+			}
+		}
+	}
+	return result
+}
+
+func sourceSeqAt(values []int64, index int) int64 {
+	if index >= 0 && index < len(values) {
+		return values[index]
+	}
+	return 0
+}
+
 func cloneInt64s(values []int64) []int64 {
 	if values == nil {
 		return nil

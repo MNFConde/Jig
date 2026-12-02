@@ -153,7 +153,7 @@ func TestCompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions(t *tes
 		t.Fatalf("resume=%+v err=%v", completed, err)
 	}
 	joined := strings.Join(resumedInput, "\n")
-	if strings.Contains(joined, "same user text") || !strings.Contains(joined, "Condensed request details.") || !strings.Contains(joined, "fresh follow-up") {
+	if strings.Contains(joined, "same user text") || strings.Contains(joined, "added while paused") || !strings.Contains(joined, "Condensed request details.") || !strings.Contains(joined, "fresh follow-up") {
 		t.Fatalf("resumed model context=%q", joined)
 	}
 	log, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
@@ -175,6 +175,61 @@ func TestCompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions(t *tes
 	}
 	if compressions != 1 || originalMessages != 4 {
 		t.Fatalf("compression events=%d original messages=%d", compressions, originalMessages)
+	}
+}
+
+func TestReadyCompressionThenAppendKeepsOnlySummaryAndNewMessage(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "ready-compress.db")
+	workDir := t.TempDir()
+	service, err := OpenWithAgent(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := os.ReadFile("examples/two-step.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishWorkflow(ctx, definition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(ctx, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.Append(ctx, state.ID, state.Revision, "ready original text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed, _, err := service.Compress(ctx, state.ID, state.Revision, "ready summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.Append(ctx, compressed.ID, compressed.Revision, "after ready compression")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var planMessages []string
+	service, err = OpenWithAgent(ctx, db, func(ctx context.Context, input workflow.AgentInput) (string, error) {
+		if input.NodeID == "plan" {
+			planMessages = append([]string(nil), input.Messages...)
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	paused, err := service.Advance(ctx, state.ID, state.Revision)
+	if err != nil || paused.Status != "paused" {
+		t.Fatalf("advance=%+v err=%v", paused, err)
+	}
+	joined := strings.Join(planMessages, "\n")
+	if strings.Contains(joined, "ready original text") || !strings.Contains(joined, "ready summary") || !strings.Contains(joined, "after ready compression") {
+		t.Fatalf("ready resumed context=%q", joined)
 	}
 }
 

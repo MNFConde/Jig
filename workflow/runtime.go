@@ -160,6 +160,14 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 		if len(call.contextOverride) > 0 {
 			contextMessages = cloneContextMessages(call.contextOverride)
 			messages = contextTexts(contextMessages)
+			covered := contextSourceSet(contextMessages)
+			for i, message := range call.initialMessages {
+				if i < len(call.initialMessageSources) && covered[call.initialMessageSources[i]] {
+					continue
+				}
+				contextMessages = append(contextMessages, ContextMessage{Text: message, Kind: ContextUser, SourceSeq: sourceSeqAt(call.initialMessageSources, i)})
+				messages = append(messages, message)
+			}
 		}
 		plan := clonePlan(call.acceptedPlan)
 		if len(plan) == 0 && normalized.SchemaVersion == SchemaVersion {
@@ -477,15 +485,18 @@ func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messa
 					state.Messages = contextTexts(state.Context)
 					contextValid = true
 				}
+				covered := contextSourceSet(state.Context)
 				for i, message := range call.initialMessages[oldUserCount:] {
 					state.UserMessages = append(state.UserMessages, message)
-					state.Messages = append(state.Messages, message)
 					if contextValid {
-						var source int64
-						if oldUserCount+i < len(call.initialMessageSources) {
-							source = call.initialMessageSources[oldUserCount+i]
+						source := sourceSeqAt(call.initialMessageSources, oldUserCount+i)
+						if source > 0 && covered[source] {
+							continue
 						}
+						state.Messages = append(state.Messages, message)
 						state.Context = append(state.Context, ContextMessage{Text: message, Kind: ContextUser, SourceSeq: source})
+					} else {
+						state.Messages = append(state.Messages, message)
 					}
 				}
 				state.UserMessagesCount = len(call.initialMessages)
