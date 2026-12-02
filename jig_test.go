@@ -2,6 +2,7 @@ package jig
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,100 @@ func TestResumeReusesDurableCommandResult(t *testing.T) {
 	log, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
 	if err != nil || string(log) != "verified\n" {
 		t.Fatalf("expected one verification command execution: %q (%v)", log, err)
+	}
+}
+
+func TestPhase2Schema3PausedCheckpointCompressesBeforeResume(t *testing.T) {
+	ctx := t.Context()
+	fixture, err := os.ReadFile("testdata/phase2-paused-schema3.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	db := filepath.Join(root, "legacy.db")
+	workDir := filepath.Join(root, "workdir")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "checks.log"), []byte("verified\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(db, fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 {
+		t.Fatalf("fixture schema=%d, want 3", version)
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE sessions SET work_dir=? WHERE session_id=?", workDir, "d8af599fb6b654598f51a9d19fd7637e"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	modelCalls := 0
+	service, err := OpenWithAgent(ctx, db, func(context.Context, workflow.AgentInput) (string, error) { modelCalls++; return "unexpected", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Status(ctx, "d8af599fb6b654598f51a9d19fd7637e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Status != "paused" || state.Revision != 2 {
+		t.Fatalf("legacy state=%+v", state)
+	}
+	before, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed, summaryID, err := service.Compress(ctx, state.ID, state.Revision, "summary for old phase2 session")
+	if err != nil || compressed.Revision != 3 || compressed.Status != "paused" {
+		t.Fatalf("compression=%+v summary=%q err=%v", compressed, summaryID, err)
+	}
+	if modelCalls != 0 {
+		t.Fatalf("compression invoked agent %d times", modelCalls)
+	}
+	after, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("compression changed command output %q err=%v", after, err)
+	}
+	sources, err := service.store.Sources(ctx, state.ID, summaryID)
+	if err != nil || len(sources) != 1 || sources[0].Text != "Old session input" {
+		t.Fatalf("legacy sources=%+v err=%v", sources, err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var resumedInput []string
+	service, err = OpenWithAgent(ctx, db, func(ctx context.Context, input workflow.AgentInput) (string, error) {
+		if input.NodeID == "explore" {
+			resumedInput = append([]string(nil), input.Messages...)
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	completed, err := service.Advance(ctx, state.ID, compressed.Revision)
+	if err != nil || completed.Status != "completed" {
+		t.Fatalf("legacy resume=%+v err=%v", completed, err)
+	}
+	joined := strings.Join(resumedInput, "\n")
+	if strings.Contains(joined, "Old session input") || !strings.Contains(joined, "summary for old phase2 session") {
+		t.Fatalf("legacy resumed model context=%q", joined)
+	}
+	log, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
+	if err != nil || string(log) != "verified\nverified\n" {
+		t.Fatalf("legacy command log=%q err=%v", log, err)
 	}
 }
 

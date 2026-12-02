@@ -23,6 +23,17 @@ type MessageSource struct {
 	Text string `json:"text"`
 }
 
+type CompressionSnapshot struct {
+	Session        Session
+	Checkpoint     []byte
+	Messages       []string
+	MessageSources []int64
+	Context        []byte
+	Plan           []PlanStep
+	PlanResponse   string
+	PlanContext    string
+}
+
 type messageSourceEvent struct {
 	seq  int64
 	text string
@@ -490,67 +501,70 @@ func contextSourceSeqs(raw []byte) ([]int64, error) {
 	return result, nil
 }
 
-// CompressionInput reads a revision's durable context and provides a safe
-// event-indexed context for a not-yet-run ready session.
-func (s *Store) CompressionInput(ctx context.Context, id string, expected int64) (Session, []byte, error) {
+// CompressionInput reads a revision's graph state, message history, and any
+// durable context metadata without claiming or advancing the session.
+func (s *Store) CompressionInput(ctx context.Context, id string, expected int64) (CompressionSnapshot, error) {
 	if err := checkContext(ctx); err != nil {
-		return Session{}, nil, err
+		return CompressionSnapshot{}, err
 	}
 	if s == nil || s.db == nil || !validID(id) || expected < 0 {
-		return Session{}, nil, invalid("store, session, and revision are required")
+		return CompressionSnapshot{}, invalid("store, session, and revision are required")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Session{}, nil, databaseError("begin compression context read", err)
+		return CompressionSnapshot{}, databaseError("begin compression context read", err)
 	}
 	defer tx.Rollback()
 	state, err := readSessionTx(ctx, tx, id)
 	if err != nil {
-		return Session{}, nil, err
+		return CompressionSnapshot{}, err
 	}
 	if state.Revision != expected {
-		return Session{}, nil, ErrConflict
+		return CompressionSnapshot{}, ErrConflict
 	}
 	if state.Status != "ready" && state.Status != "paused" {
-		return Session{}, nil, invalid("only ready or paused sessions can be compressed")
+		return CompressionSnapshot{}, invalid("only ready or paused sessions can be compressed")
 	}
 	var raw []byte
-	var boundary int64
-	if err := tx.QueryRowContext(ctx, `SELECT context,event_seq FROM checkpoints WHERE session_id=? AND checkpoint_id=?`, id, state.CheckpointID).Scan(&raw, &boundary); err != nil {
-		return Session{}, nil, databaseError("read compression context", err)
+	var graphData []byte
+	if err := tx.QueryRowContext(ctx, `SELECT context,graph FROM checkpoints WHERE session_id=? AND checkpoint_id=?`, id, state.CheckpointID).Scan(&raw, &graphData); err != nil {
+		return CompressionSnapshot{}, databaseError("read compression checkpoint", err)
+	}
+	messages, sources, _, err := readCheckpointMessagesTx(ctx, tx, id, state.CheckpointID)
+	if err != nil {
+		return CompressionSnapshot{}, err
 	}
 	if len(raw) == 0 || string(raw) == "[]" || string(raw) == "null" {
-		if state.Status != "ready" {
-			return Session{}, nil, ErrContextUnavailable
-		}
-		messages, seqs, _, err := readCheckpointMessagesTx(ctx, tx, id, state.CheckpointID)
-		if err != nil {
-			return Session{}, nil, err
-		}
-		if len(messages) == 0 {
-			return Session{}, nil, invalid("there are no user messages to compress")
-		}
-		entries := make([]struct {
-			Text      string `json:"text"`
-			Kind      string `json:"kind"`
-			SourceSeq int64  `json:"source_seq"`
-		}, len(messages))
-		for i, message := range messages {
-			if i >= len(seqs) || seqs[i] <= 0 {
-				return Session{}, nil, ErrContextUnavailable
+		if state.Status == "ready" {
+			if len(messages) == 0 {
+				return CompressionSnapshot{}, invalid("there are no user messages to compress")
 			}
-			entries[i] = struct {
+			entries := make([]struct {
 				Text      string `json:"text"`
 				Kind      string `json:"kind"`
 				SourceSeq int64  `json:"source_seq"`
-			}{message, "user", seqs[i]}
-		}
-		raw, err = json.Marshal(entries)
-		if err != nil {
-			return Session{}, nil, err
+			}, len(messages))
+			for i, message := range messages {
+				if i >= len(sources) || sources[i] <= 0 {
+					return CompressionSnapshot{}, ErrContextUnavailable
+				}
+				entries[i] = struct {
+					Text      string `json:"text"`
+					Kind      string `json:"kind"`
+					SourceSeq int64  `json:"source_seq"`
+				}{message, "user", sources[i]}
+			}
+			raw, err = json.Marshal(entries)
+			if err != nil {
+				return CompressionSnapshot{}, err
+			}
 		}
 	}
-	if state.Status == "paused" {
+	if state.Status == "paused" && len(raw) > 0 && string(raw) != "[]" && string(raw) != "null" {
+		var boundary int64
+		if err := tx.QueryRowContext(ctx, `SELECT event_seq FROM checkpoints WHERE session_id=? AND checkpoint_id=?`, id, state.CheckpointID).Scan(&boundary); err != nil {
+			return CompressionSnapshot{}, databaseError("read compression event boundary", err)
+		}
 		var entries []struct {
 			Text      string  `json:"text"`
 			Kind      string  `json:"kind"`
@@ -559,25 +573,25 @@ func (s *Store) CompressionInput(ctx context.Context, id string, expected int64)
 			Sources   []int64 `json:"sources,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &entries); err != nil {
-			return Session{}, nil, fmt.Errorf("decode checkpoint context: %w", err)
+			return CompressionSnapshot{}, fmt.Errorf("decode checkpoint context: %w", err)
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT seq,data FROM events WHERE session_id=? AND seq>? AND event_type='message' ORDER BY seq`, id, boundary)
 		if err != nil {
-			return Session{}, nil, databaseError("read messages after context checkpoint", err)
+			return CompressionSnapshot{}, databaseError("read messages after context checkpoint", err)
 		}
 		for rows.Next() {
 			var seq int64
 			var data []byte
 			if err := rows.Scan(&seq, &data); err != nil {
 				rows.Close()
-				return Session{}, nil, databaseError("read appended context message", err)
+				return CompressionSnapshot{}, databaseError("read appended context message", err)
 			}
 			var item struct {
 				Text string `json:"text"`
 			}
 			if err := json.Unmarshal(data, &item); err != nil {
 				rows.Close()
-				return Session{}, nil, fmt.Errorf("decode appended context message: %w", err)
+				return CompressionSnapshot{}, fmt.Errorf("decode appended context message: %w", err)
 			}
 			entries = append(entries, struct {
 				Text      string  `json:"text"`
@@ -589,20 +603,24 @@ func (s *Store) CompressionInput(ctx context.Context, id string, expected int64)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return Session{}, nil, databaseError("iterate appended context messages", err)
+			return CompressionSnapshot{}, databaseError("iterate appended context messages", err)
 		}
 		if err := rows.Close(); err != nil {
-			return Session{}, nil, databaseError("close appended context messages", err)
+			return CompressionSnapshot{}, databaseError("close appended context messages", err)
 		}
 		raw, err = json.Marshal(entries)
 		if err != nil {
-			return Session{}, nil, err
+			return CompressionSnapshot{}, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return Session{}, nil, databaseError("finish compression context read", err)
+	plan, response, planContext, err := readPlanTx(ctx, tx, id, state.WorkflowVersion)
+	if err != nil {
+		return CompressionSnapshot{}, err
 	}
-	return state, raw, nil
+	if err := tx.Commit(); err != nil {
+		return CompressionSnapshot{}, databaseError("finish compression context read", err)
+	}
+	return CompressionSnapshot{Session: state, Checkpoint: graphData, Messages: messages, MessageSources: sources, Context: raw, Plan: plan, PlanResponse: response, PlanContext: planContext}, nil
 }
 
 // Compress creates a new checkpoint and revision without changing graph state

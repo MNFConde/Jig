@@ -354,9 +354,36 @@ func (s *Service) Compress(ctx context.Context, id string, revision int64, summa
 	if strings.TrimSpace(summary) == "" {
 		return session.Session{}, "", fmt.Errorf("%w: summary text is required", session.ErrInvalid)
 	}
-	_, raw, err := s.store.CompressionInput(ctx, id, revision)
+	snapshot, err := s.store.CompressionInput(ctx, id, revision)
 	if err != nil {
 		return session.Session{}, "", err
+	}
+	raw := snapshot.Context
+	if snapshot.Session.Status == "paused" && (len(raw) == 0 || string(raw) == "[]" || string(raw) == "null") {
+		definitionBytes, err := s.store.ReadSnapshot(ctx, snapshot.Session.WorkflowVersion)
+		if err != nil {
+			return session.Session{}, "", err
+		}
+		definition, err := workflow.Parse(definitionBytes)
+		if err != nil {
+			return session.Session{}, "", fmt.Errorf("read pinned workflow for context inspection: %w", err)
+		}
+		graph, err := workflow.Compile(ctx, definition)
+		if err != nil {
+			return session.Session{}, "", fmt.Errorf("compile pinned workflow for context inspection: %w", err)
+		}
+		plan := make([]workflow.PlanStep, len(snapshot.Plan))
+		for i, item := range snapshot.Plan {
+			plan[i] = workflow.PlanStep{ID: item.ID, Title: item.Title}
+		}
+		inspected, err := graph.InspectContext(ctx, snapshot.Checkpoint, snapshot.Messages, snapshot.MessageSources, plan, snapshot.PlanResponse, snapshot.PlanContext)
+		if err != nil {
+			return session.Session{}, "", fmt.Errorf("%w: %v", session.ErrContextUnavailable, err)
+		}
+		raw, err = json.Marshal(inspected)
+		if err != nil {
+			return session.Session{}, "", fmt.Errorf("encode inspected checkpoint context: %w", err)
+		}
 	}
 	var messages []workflow.ContextMessage
 	if err := json.Unmarshal(raw, &messages); err != nil {

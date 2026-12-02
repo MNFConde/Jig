@@ -80,6 +80,7 @@ type Event struct {
 
 var ErrIncompatibleCheckpoint = errors.New("workflow checkpoint belongs to a different definition")
 var ErrInvalidPlan = errors.New("invalid_plan")
+var errContextInspectionComplete = errors.New("checkpoint context inspection complete")
 
 const (
 	pauseBridgeID = "__jig_pause_bridge"
@@ -420,6 +421,26 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 // RunWithPlanContext resumes an accepted plan with message identities and
 // optional compressed context metadata stored alongside its checkpoint.
 func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error) (Result, error) {
+	return g.runWithPlanContext(ctx, checkpoint, messages, messageSources, contextOverride, agent, execute, accepted, planResponse, planContext, persist, false)
+}
+
+// InspectContext restores an opaque Eino checkpoint and extracts its message
+// provenance. A StateModifier sentinel stops the invocation before any node runs.
+func (g *Graph) InspectContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, accepted []PlanStep, planResponse, planContext string) ([]ContextMessage, error) {
+	if len(checkpoint) == 0 {
+		return nil, errors.New("checkpoint bytes are required for context inspection")
+	}
+	result, err := g.runWithPlanContext(ctx, checkpoint, messages, messageSources, nil, FixedAgent, nil, accepted, planResponse, planContext, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if result.Status != "inspected" {
+		return nil, fmt.Errorf("checkpoint inspection returned status %q", result.Status)
+	}
+	return cloneContextMessages(result.Context), nil
+}
+
+func (g *Graph) runWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error, inspectOnly bool) (Result, error) {
 	if g == nil || g.runnable == nil {
 		return Result{Status: "failed"}, errors.New("workflow graph is not compiled")
 	}
@@ -434,6 +455,7 @@ func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messa
 		agent: agent, execute: execute,
 		initialMessages: cloneStrings(messages), hasInitialMessages: messages != nil,
 		initialMessageSources: cloneInt64s(messageSources), contextOverride: cloneContextMessages(contextOverride),
+		inspectOnly:       inspectOnly,
 		definitionVersion: g.definition.Version,
 		acceptedPlan:      clonePlan(accepted), planResponse: planResponse, planContext: planContext,
 		persistPlan: persist, hasAcceptedPlan: len(accepted) > 0,
@@ -501,11 +523,31 @@ func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messa
 				}
 				state.UserMessagesCount = len(call.initialMessages)
 			}
+			if call.inspectOnly {
+				if len(state.Context) != len(state.Messages) {
+					call.setInspectError(errors.New("legacy checkpoint message provenance is ambiguous"))
+				} else {
+					for _, item := range state.Context {
+						if item.Kind == ContextUser && item.SourceSeq <= 0 {
+							call.setInspectError(errors.New("legacy checkpoint user message has no source event"))
+							break
+						}
+					}
+				}
+				call.saveContext(state.Context)
+				return errContextInspectionComplete
+			}
 			return nil
 		}))
 	}
 	output, invokeErr := g.runnable.Invoke(ctx, false, options...)
 	events := call.eventsSnapshot()
+	if call.inspectOnly && errors.Is(invokeErr, errContextInspectionComplete) {
+		if inspectErr := call.inspectionError(); inspectErr != nil {
+			return Result{Status: "failed"}, inspectErr
+		}
+		return Result{Status: "inspected", Context: call.contextCopy()}, nil
+	}
 	if callbackErr := call.callbackError(); callbackErr != nil {
 		return Result{Status: "failed", Events: events}, fmt.Errorf("workflow callback: %w", callbackErr)
 	}

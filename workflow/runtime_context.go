@@ -22,6 +22,8 @@ type runCall struct {
 	initialMessageSources []int64
 	contextOverride       []ContextMessage
 	contextSnapshot       []ContextMessage
+	inspectOnly           bool
+	inspectErr            error
 	hasInitialMessages    bool
 	definitionVersion     string
 	acceptedPlan          []PlanStep
@@ -29,6 +31,18 @@ type runCall struct {
 	planResponse          string
 	planContext           string
 	persistPlan           func(context.Context, []PlanStep, string, string) error
+}
+
+func (call *runCall) setInspectError(err error) {
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	call.inspectErr = err
+}
+
+func (call *runCall) inspectionError() error {
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	return call.inspectErr
 }
 
 func (call *runCall) saveContext(messages []ContextMessage) {
