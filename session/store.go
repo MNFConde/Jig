@@ -19,10 +19,11 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid request")
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("revision or ownership conflict")
-	ErrPending  = errors.New("external action result is pending confirmation")
+	ErrInvalid            = errors.New("invalid request")
+	ErrNotFound           = errors.New("not found")
+	ErrConflict           = errors.New("revision or ownership conflict")
+	ErrPending            = errors.New("external action result is pending confirmation")
+	ErrContextUnavailable = errors.New("checkpoint message provenance is unavailable or ambiguous")
 )
 
 // Session is the public, durable session state. WorkDir is intentionally omitted
@@ -447,10 +448,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
 	}
-	if version > 5 {
-		return fmt.Errorf("session database schema version %d is newer than supported version 5", version)
+	if version > 6 {
+		return fmt.Errorf("session database schema version %d is newer than supported version 6", version)
 	}
-	if version == 5 {
+	if version == 6 {
 		if err := tx.Commit(); err != nil {
 			return databaseError("finish session schema check", err)
 		}
@@ -482,6 +483,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			graph BLOB,
 			event_seq INTEGER NOT NULL DEFAULT 0,
 			messages BLOB NOT NULL DEFAULT '[]',
+			context BLOB NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'ready',
 			PRIMARY KEY(session_id, checkpoint_id)
 		)`,
@@ -525,6 +527,33 @@ func (s *Store) migrate(ctx context.Context) error {
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return databaseError("create session schema", err)
+		}
+	}
+	if version < 6 {
+		rows, err := tx.QueryContext(ctx, `PRAGMA table_info(checkpoints)`)
+		if err != nil {
+			return databaseError("inspect checkpoint context schema", err)
+		}
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var def sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+				rows.Close()
+				return databaseError("read checkpoint context schema", err)
+			}
+			if name == "context" {
+				found = true
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return databaseError("close checkpoint context schema", err)
+		}
+		if !found {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE checkpoints ADD COLUMN context BLOB NOT NULL DEFAULT '[]'`); err != nil {
+				return databaseError("migrate checkpoint context", err)
+			}
 		}
 	}
 	if version < 3 {
@@ -595,7 +624,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			return databaseError("migrate session plans to checkpoint history", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 5`); err != nil {
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 6`); err != nil {
 		return databaseError("set session schema version", err)
 	}
 	if err := tx.Commit(); err != nil {

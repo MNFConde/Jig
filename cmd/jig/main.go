@@ -31,16 +31,18 @@ type options struct {
 }
 
 type response struct {
-	SessionID       string                `json:"session_id,omitempty"`
-	Revision        *int64                `json:"revision,omitempty"`
-	CheckpointID    string                `json:"checkpoint_id,omitempty"`
-	WorkflowVersion string                `json:"workflow_version,omitempty"`
-	Status          string                `json:"status"`
-	Diagnostic      string                `json:"diagnostic,omitempty"`
-	Events          *[]session.Event      `json:"events,omitempty"`
-	Checkpoints     *[]session.Checkpoint `json:"checkpoints,omitempty"`
-	Failure         *session.Failure      `json:"failure,omitempty"`
-	Error           *responseError        `json:"error,omitempty"`
+	SessionID       string                   `json:"session_id,omitempty"`
+	Revision        *int64                   `json:"revision,omitempty"`
+	CheckpointID    string                   `json:"checkpoint_id,omitempty"`
+	WorkflowVersion string                   `json:"workflow_version,omitempty"`
+	Status          string                   `json:"status"`
+	Diagnostic      string                   `json:"diagnostic,omitempty"`
+	Events          *[]session.Event         `json:"events,omitempty"`
+	Checkpoints     *[]session.Checkpoint    `json:"checkpoints,omitempty"`
+	SummaryID       string                   `json:"summary_id,omitempty"`
+	Sources         *[]session.MessageSource `json:"sources,omitempty"`
+	Failure         *session.Failure         `json:"failure,omitempty"`
+	Error           *responseError           `json:"error,omitempty"`
 }
 
 type responseError struct {
@@ -127,6 +129,8 @@ func classifyError(err error) (int, string) {
 		return 3, "conflict"
 	case errors.Is(err, session.ErrPending):
 		return 4, "pending_confirmation"
+	case errors.Is(err, session.ErrContextUnavailable):
+		return 2, "context_unavailable"
 	default:
 		return 1, "execution_error"
 	}

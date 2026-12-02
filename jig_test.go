@@ -71,6 +71,113 @@ func TestResumeReusesDurableCommandResult(t *testing.T) {
 	}
 }
 
+func TestCompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions(t *testing.T) {
+	ctx := t.Context()
+	workDir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "state.db")
+	service, err := OpenWithAgent(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := os.ReadFile("examples/two-step.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishWorkflow(ctx, definition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Create(ctx, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.Append(ctx, state.ID, state.Revision, "same user text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.Append(ctx, state.ID, state.Revision, "same user text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Advance(ctx, state.ID, state.Revision)
+	if err != nil || first.Status != "paused" {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	appended, err := service.Append(ctx, first.ID, first.Revision, "added while paused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed, summaryID, err := service.Compress(ctx, appended.ID, appended.Revision, "Condensed request details.")
+	if err != nil || compressed.Revision != appended.Revision+1 {
+		t.Fatalf("compress=%+v id=%q err=%v", compressed, summaryID, err)
+	}
+	sources, err := service.store.Sources(ctx, state.ID, summaryID)
+	if err != nil || len(sources) != 3 || sources[0].Text != "same user text" || sources[1].Text != "same user text" || sources[2].Text != "added while paused" || sources[0].Seq >= sources[1].Seq || sources[1].Seq >= sources[2].Seq {
+		t.Fatalf("sources=%+v err=%v", sources, err)
+	}
+	forked, err := service.Fork(ctx, compressed.ID, compressed.Revision, compressed.CheckpointID, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkSources, err := service.store.Sources(ctx, forked.ID, summaryID)
+	if err != nil || len(forkSources) != 3 || forkSources[0].Text != "same user text" || forkSources[2].Text != "added while paused" {
+		t.Fatalf("fork sources=%+v err=%v", forkSources, err)
+	}
+	rewound, err := service.Rewind(ctx, compressed.ID, compressed.Revision, compressed.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewindSources, err := service.store.Sources(ctx, rewound.ID, summaryID)
+	if err != nil || len(rewindSources) != 3 {
+		t.Fatalf("rewind sources=%+v err=%v", rewindSources, err)
+	}
+	added, err := service.Append(ctx, rewound.ID, rewound.Revision, "fresh follow-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var resumedInput []string
+	service, err = OpenWithAgent(ctx, db, func(ctx context.Context, input workflow.AgentInput) (string, error) {
+		if input.NodeID == "explore" {
+			resumedInput = append([]string(nil), input.Messages...)
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	completed, err := service.Advance(ctx, added.ID, added.Revision)
+	if err != nil || completed.Status != "completed" {
+		t.Fatalf("resume=%+v err=%v", completed, err)
+	}
+	joined := strings.Join(resumedInput, "\n")
+	if strings.Contains(joined, "same user text") || !strings.Contains(joined, "Condensed request details.") || !strings.Contains(joined, "fresh follow-up") {
+		t.Fatalf("resumed model context=%q", joined)
+	}
+	log, err := os.ReadFile(filepath.Join(workDir, "checks.log"))
+	if err != nil || string(log) != "verified\nverified\n" {
+		t.Fatalf("action executions=%q err=%v", log, err)
+	}
+	_, allEvents, err := service.ReadEvents(ctx, state.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressions, originalMessages := 0, 0
+	for _, event := range allEvents {
+		if event.Type == "context_compressed" {
+			compressions++
+		}
+		if event.Type == "message" {
+			originalMessages++
+		}
+	}
+	if compressions != 1 || originalMessages != 4 {
+		t.Fatalf("compression events=%d original messages=%d", compressions, originalMessages)
+	}
+}
+
 func TestTypedModelFailureIsDurableAndExplicitlyRetryable(t *testing.T) {
 	ctx := t.Context()
 	db := filepath.Join(t.TempDir(), "state.db")

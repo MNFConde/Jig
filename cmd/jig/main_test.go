@@ -34,6 +34,35 @@ func TestCLI(t *testing.T) {
 		assertError(t, cli.result(t, 2, "session", "status", "--session", strings.Repeat("0", 32)), "not_found")
 	})
 
+	t.Run("compress, resolve sources, and resume in separate processes", func(t *testing.T) {
+		cli := newTestCLI(t, binary)
+		published := cli.result(t, 0, "workflow", "publish", filepath.Join("..", "..", "examples", "two-step.json"))
+		start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
+		first := cli.result(t, 0, "session", "add", "--session", start.SessionID, "--revision", "0", "--text", "repeat")
+		second := cli.result(t, 0, "session", "add", "--session", first.SessionID, "--revision", "1", "--text", "repeat")
+		paused := cli.advance(t, 0, "step", second)
+		assertState(t, paused, "paused", 3, published.WorkflowVersion)
+		appended := cli.result(t, 0, "session", "add", "--session", paused.SessionID, "--revision", "3", "--text", "added while paused")
+		assertState(t, appended, "paused", 4, published.WorkflowVersion)
+		compressed := cli.result(t, 0, "session", "compress", "--session", paused.SessionID, "--revision", "4", "--text", "Caller summary")
+		assertState(t, compressed, "paused", 5, published.WorkflowVersion)
+		if compressed.SummaryID == "" {
+			t.Fatal("compression returned no summary ID")
+		}
+		resolved := cli.result(t, 0, "session", "sources", "--session", paused.SessionID, "--summary", compressed.SummaryID)
+		if resolved.Sources == nil || len(*resolved.Sources) != 3 || (*resolved.Sources)[0].Text != "repeat" || (*resolved.Sources)[1].Text != "repeat" || (*resolved.Sources)[2].Text != "added while paused" {
+			t.Fatalf("resolved sources=%+v", resolved.Sources)
+		}
+		added := cli.result(t, 0, "session", "add", "--session", compressed.SessionID, "--revision", "5", "--text", "after summary")
+		completed := cli.advance(t, 0, "resume", added)
+		assertState(t, completed, "completed", 7, published.WorkflowVersion)
+		cli.assertRuns(t, 2)
+		log, err := os.ReadFile(filepath.Join(cli.dir, "checks.log"))
+		if err != nil || string(log) != "verified\nverified\n" {
+			t.Fatalf("action log=%q err=%v", log, err)
+		}
+	})
+
 	t.Run("two processes and pinned workflow", func(t *testing.T) {
 		cli := newTestCLI(t, binary)
 		config := cli.config

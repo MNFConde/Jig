@@ -3,6 +3,8 @@ package jig
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,7 +176,13 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	for i, step := range attempt.Plan {
 		acceptedPlan[i] = workflow.PlanStep{ID: step.ID, Title: step.Title}
 	}
-	result, runErr := graph.RunWithPlan(ctx, attempt.Checkpoint, attempt.Messages, agent,
+	var contextOverride []workflow.ContextMessage
+	if len(attempt.Context) > 0 && string(attempt.Context) != "[]" {
+		if err := json.Unmarshal(attempt.Context, &contextOverride); err != nil {
+			return state, fmt.Errorf("decode checkpoint context: %w", err)
+		}
+	}
+	result, runErr := graph.RunWithPlanContext(ctx, attempt.Checkpoint, attempt.Messages, attempt.MessageSources, contextOverride, agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {
 			return runAction(ctx, attempt, node, step)
 		}, acceptedPlan, attempt.PlanResponse, attempt.PlanContext,
@@ -251,7 +259,11 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 		events = append(events, diagnosticEvent(result.Events, "command_failed", message))
 	}
 	events = append(events, session.Event{Type: result.Status})
-	committed, err := attempt.Commit(ctx, result.Status, result.Checkpoint, events)
+	contextData, err := json.Marshal(result.Context)
+	if err != nil {
+		return state, fmt.Errorf("encode checkpoint context: %w", err)
+	}
+	committed, err := attempt.CommitWithContext(ctx, result.Status, result.Checkpoint, contextData, events)
 	if err != nil {
 		if committed.ID != "" {
 			return committed, err
@@ -335,4 +347,48 @@ func (s *Service) Fork(ctx context.Context, id string, revision int64, checkpoin
 		return session.Session{}, fmt.Errorf("%w: fork work directory must differ from source", session.ErrInvalid)
 	}
 	return s.store.Fork(ctx, id, revision, checkpoint, path)
+}
+
+// Compress stores caller-provided summary text as the session's active context.
+func (s *Service) Compress(ctx context.Context, id string, revision int64, summary string) (session.Session, string, error) {
+	if strings.TrimSpace(summary) == "" {
+		return session.Session{}, "", fmt.Errorf("%w: summary text is required", session.ErrInvalid)
+	}
+	_, raw, err := s.store.CompressionInput(ctx, id, revision)
+	if err != nil {
+		return session.Session{}, "", err
+	}
+	var messages []workflow.ContextMessage
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		return session.Session{}, "", fmt.Errorf("decode checkpoint context: %w", err)
+	}
+	var idBytes [16]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		return session.Session{}, "", fmt.Errorf("generate summary ID: %w", err)
+	}
+	summaryID := hex.EncodeToString(idBytes[:])
+	compressed, sources, err := workflow.CompressContext(messages, summaryID, summary)
+	if err != nil {
+		return session.Session{}, "", fmt.Errorf("%w: %v", session.ErrContextUnavailable, err)
+	}
+	contextData, err := json.Marshal(compressed)
+	if err != nil {
+		return session.Session{}, "", fmt.Errorf("encode compressed context: %w", err)
+	}
+	state, err := s.store.Compress(ctx, id, revision, summaryID, summary, contextData)
+	if err != nil {
+		return session.Session{}, "", err
+	}
+	_ = sources
+	return state, summaryID, nil
+}
+
+// Sources resolves a saved summary to its original user messages.
+func (s *Service) Sources(ctx context.Context, id, summaryID string) (session.Session, []session.MessageSource, error) {
+	state, err := s.store.Status(ctx, id)
+	if err != nil {
+		return session.Session{}, nil, err
+	}
+	sources, err := s.store.Sources(ctx, id, summaryID)
+	return state, sources, err
 }

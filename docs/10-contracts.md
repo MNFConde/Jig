@@ -56,7 +56,9 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 - 检查点标识一次可恢复的状态。检查点查询、回退、分叉及其并发与历史消息边界按[会话历史契约](12-session-history.md)执行。文件和其他外部副作用由调用者处理。
 - 同一会话同一修订号只接受一个推进请求。持久化推进所有权，提交时校验所有权及修订号。失去所有权的执行者不能发布检查点或成功状态。
 - 外部动作执行前记录动作意图，结束后记录结果。遇到意图存在而结果未确认时，只有具备已声明且可验证的幂等语义的动作可自动重试。其余动作进入待确认状态，由调用者确认结果或明确重试。
-- 上下文压缩产生带来源范围的摘要，原始消息仍可查阅。模型按压缩后的上下文继续运行。
+- 上下文压缩产生带精确来源消息序号的摘要，原始消息仍可查阅。模型按压缩后的上下文继续运行。
+
+阶段 3.7 的具体来源标识、摘要生成、检查点替换、迁移和验收契约见[会话上下文压缩](12-context-compression.md)。
 
 阶段 2 直接执行 `argv`，配置可显式指定 shell。命令在绑定的工作目录运行，记录退出码、stdout、stderr 和截断状态。每个输出流保留前 64 KiB，启动错误或超时用退出码 `-1` 并附错误信息。结果先交给固定响应 Agent，再应用失败策略。`stop` 产生终态 `failed` 并保留之前的可恢复检查点。`pending_confirmation` 保留基准检查点，并禁止后续调用自动重试。显式确认和变更失败后的恢复策略留到阶段 3。SQLite 本地文件与按会话的系统锁用于短进程推进，连同数据库修订和所有权检查阻止并发写入。系统锁释放允许其他 Jig 进程接管，动作日志仍用于检测已经启动的外部进程。
 
@@ -94,6 +96,8 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 | `session failure` | `--session ID`，查询最近失败诊断、相关节点与步骤，以及动作结果状态。 |
 | `session confirm` | `--session ID --revision N --action KEY --result FILE`，记录校验通过的 `CommandResult` 并递增修订，不推进工作流。 |
 | `session retry` | `--session ID --revision N [--action KEY]`，授权纯模型失败重试，或显式授权未知外部动作重跑；不推进工作流。 |
+| `session compress` | `--session ID --revision N --text SUMMARY`，保存调用者提供的摘要和原始消息来源，返回 `summary_id` 及新 revision；不推进工作流。 |
+| `session sources` | `--session ID --summary ID`，递归返回摘要对应的原始消息事件序号和文本。 |
 
 会话结果包含 `session_id`、`revision`、`checkpoint_id`、`workflow_version` 和 `status`。业务失败可附 `error`，含稳定的 `code` 和可读的 `message`。不存在会话、无效输入、并发冲突和待确认分别使用 `not_found`、`invalid_request`、`conflict` 和 `pending_confirmation`，其他执行失败使用 `execution_error`。事件包含 `seq`、`session_id`、`workflow_version`、`type`，可附 `node_id`、`step` 和 `data`。JSON 查询在会话结果上附 `events` 数组，JSONL 逐条输出事件，末行以 `type: "result"` 包装会话结果。`--after` 为独占游标。
 

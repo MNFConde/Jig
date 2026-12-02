@@ -65,5 +65,40 @@ func historyCommands(open openService, wrap bindAction) *cobra.Command {
 		return sessionResponse(state), err
 	})
 	group.AddCommand(checkpoints, rewind, fork)
+	compress := &cobra.Command{Use: "compress", Args: cobra.NoArgs}
+	var summary string
+	compress.Flags().StringVar(&sid, "session", "", "session ID")
+	compress.Flags().Int64Var(&revision, "revision", -1, "expected session revision")
+	compress.Flags().StringVar(&summary, "text", "", "caller-provided summary text")
+	wrap(compress, func(ctx context.Context, _ []string) (response, error) {
+		svc, err := open(ctx)
+		if err != nil {
+			return response{}, err
+		}
+		defer svc.Close()
+		if revision < 0 {
+			return response{}, fmt.Errorf("%w: --revision is required", session.ErrInvalid)
+		}
+		state, summaryID, err := svc.Compress(ctx, sid, revision, summary)
+		result := sessionResponse(state)
+		result.SummaryID = summaryID
+		return result, err
+	})
+	sources := &cobra.Command{Use: "sources", Args: cobra.NoArgs}
+	var summaryID string
+	sources.Flags().StringVar(&sid, "session", "", "session ID")
+	sources.Flags().StringVar(&summaryID, "summary", "", "summary ID")
+	wrap(sources, func(ctx context.Context, _ []string) (response, error) {
+		svc, err := open(ctx)
+		if err != nil {
+			return response{}, err
+		}
+		defer svc.Close()
+		state, items, err := svc.Sources(ctx, sid, summaryID)
+		result := sessionResponse(state)
+		result.Sources = &items
+		return result, err
+	})
+	group.AddCommand(compress, sources)
 	return group
 }

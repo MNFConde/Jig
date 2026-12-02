@@ -12,20 +12,35 @@ type runCallContextKey struct{}
 type checkpointStoreContextKey struct{}
 
 type runCall struct {
-	mu                 sync.Mutex
-	agent              Agent
-	execute            ExecuteCommand
-	events             []Event
-	callbackErr        error
-	status             string
-	initialMessages    []string
-	hasInitialMessages bool
-	definitionVersion  string
-	acceptedPlan       []PlanStep
-	hasAcceptedPlan    bool
-	planResponse       string
-	planContext        string
-	persistPlan        func(context.Context, []PlanStep, string, string) error
+	mu                    sync.Mutex
+	agent                 Agent
+	execute               ExecuteCommand
+	events                []Event
+	callbackErr           error
+	status                string
+	initialMessages       []string
+	initialMessageSources []int64
+	contextOverride       []ContextMessage
+	contextSnapshot       []ContextMessage
+	hasInitialMessages    bool
+	definitionVersion     string
+	acceptedPlan          []PlanStep
+	hasAcceptedPlan       bool
+	planResponse          string
+	planContext           string
+	persistPlan           func(context.Context, []PlanStep, string, string) error
+}
+
+func (call *runCall) saveContext(messages []ContextMessage) {
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	call.contextSnapshot = cloneContextMessages(messages)
+}
+
+func (call *runCall) contextCopy() []ContextMessage {
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	return cloneContextMessages(call.contextSnapshot)
 }
 
 func callFromContext(ctx context.Context) (*runCall, bool) {

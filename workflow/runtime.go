@@ -64,9 +64,10 @@ type CommandResult struct {
 
 // Result is returned to the caller for one graph invocation.
 type Result struct {
-	Status     string  `json:"status"`
-	Checkpoint []byte  `json:"checkpoint,omitempty"`
-	Events     []Event `json:"events"`
+	Status     string           `json:"status"`
+	Checkpoint []byte           `json:"checkpoint,omitempty"`
+	Events     []Event          `json:"events"`
+	Context    []ContextMessage `json:"context,omitempty"`
 }
 
 // Event is a persistable workflow event emitted by this invocation.
@@ -92,17 +93,18 @@ type Graph struct {
 }
 
 type graphState struct {
-	Version           string     `json:"version"`
-	Messages          []string   `json:"messages"`
-	UserMessages      []string   `json:"user_messages"`
-	UserMessagesCount int        `json:"user_messages_count"`
-	Step              int        `json:"step"`
-	StepTitle         string     `json:"step_title"`
-	StepID            string     `json:"step_id,omitempty"`
-	Plan              []PlanStep `json:"plan,omitempty"`
-	PlanResponse      string     `json:"plan_response,omitempty"`
-	PlanContext       string     `json:"plan_context,omitempty"`
-	Failed            bool       `json:"failed"`
+	Version           string           `json:"version"`
+	Messages          []string         `json:"messages"`
+	Context           []ContextMessage `json:"context,omitempty"`
+	UserMessages      []string         `json:"user_messages"`
+	UserMessagesCount int              `json:"user_messages_count"`
+	Step              int              `json:"step"`
+	StepTitle         string           `json:"step_title"`
+	StepID            string           `json:"step_id,omitempty"`
+	Plan              []PlanStep       `json:"plan,omitempty"`
+	PlanResponse      string           `json:"plan_response,omitempty"`
+	PlanContext       string           `json:"plan_context,omitempty"`
+	Failed            bool             `json:"failed"`
 }
 
 func init() {
@@ -146,6 +148,19 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			return &graphState{Version: normalized.Version, Step: 1}
 		}
 		messages := cloneStrings(call.initialMessages)
+		contextMessages := make([]ContextMessage, len(messages))
+		for i, message := range messages {
+			var source int64
+			if i < len(call.initialMessageSources) {
+				source = call.initialMessageSources[i]
+			}
+			contextMessages[i] = ContextMessage{Text: message, Kind: ContextUser, SourceSeq: source}
+		}
+		userMessages := cloneStrings(messages)
+		if len(call.contextOverride) > 0 {
+			contextMessages = cloneContextMessages(call.contextOverride)
+			messages = contextTexts(contextMessages)
+		}
 		plan := clonePlan(call.acceptedPlan)
 		if len(plan) == 0 && normalized.SchemaVersion == SchemaVersion {
 			for i, title := range normalized.Steps {
@@ -157,8 +172,8 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			first = plan[0]
 		}
 		return &graphState{
-			Version: normalized.Version, Messages: cloneStrings(messages),
-			UserMessages: messages, UserMessagesCount: len(messages),
+			Version: normalized.Version, Messages: cloneStrings(messages), Context: contextMessages,
+			UserMessages: userMessages, UserMessagesCount: len(userMessages),
 			Step: 1, StepTitle: first.Title, StepID: first.ID, Plan: plan,
 			PlanResponse: call.planResponse, PlanContext: call.planContext,
 		}
@@ -178,7 +193,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 				}
 			}
 			state.PlanContext = response
-			state.Messages = append(state.Messages, response)
+			appendStateMessage(state, response, ContextAgent)
 			return call.appendEvent("plan", planNode.ID, 0, phaseEventData{Prompt: planNode.Prompt, AgentResponse: response})
 		})
 	})); err != nil {
@@ -191,7 +206,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			responses := make([]string, 0, len(state.Plan))
 			if call.hasAcceptedPlan {
 				responses = append(responses, state.PlanResponse)
-				state.Messages = append(state.Messages, state.PlanResponse)
+				appendStateMessage(state, state.PlanResponse, ContextAgent)
 			} else if normalized.SchemaVersion == SchemaVersion {
 				for i, step := range state.Plan {
 					input := makeAgentInput(splitNode, i+1, step.Title, state.Messages, nil)
@@ -200,7 +215,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 						return err
 					}
 					responses = append(responses, response)
-					state.Messages = append(state.Messages, response)
+					appendStateMessage(state, response, ContextAgent)
 				}
 			} else {
 				input := makeAgentInput(splitNode, 0, "", state.Messages, nil)
@@ -221,7 +236,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 					}
 				}
 				state.Plan, state.PlanResponse = clonePlan(steps), response
-				state.Messages = append(state.Messages, response)
+				appendStateMessage(state, response, ContextAgent)
 				responses = append(responses, response)
 			}
 			if len(state.Plan) == 0 {
@@ -249,7 +264,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 					if err != nil {
 						return err
 					}
-					state.Messages = append(state.Messages, response)
+					appendStateMessage(state, response, ContextAgent)
 					return call.appendEvent("phase", node.ID, state.Step, phaseEventData{
 						Prompt: node.Prompt, AgentResponse: response, StepTitle: state.StepTitle,
 					})
@@ -391,6 +406,12 @@ func (g *Graph) Run(ctx context.Context, checkpoint []byte, messages []string, a
 
 // RunWithPlan resumes an accepted plan independently of the Eino checkpoint.
 func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []string, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error) (Result, error) {
+	return g.RunWithPlanContext(ctx, checkpoint, messages, nil, nil, agent, execute, accepted, planResponse, planContext, persist)
+}
+
+// RunWithPlanContext resumes an accepted plan with message identities and
+// optional compressed context metadata stored alongside its checkpoint.
+func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error) (Result, error) {
 	if g == nil || g.runnable == nil {
 		return Result{Status: "failed"}, errors.New("workflow graph is not compiled")
 	}
@@ -404,6 +425,7 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 	call := &runCall{
 		agent: agent, execute: execute,
 		initialMessages: cloneStrings(messages), hasInitialMessages: messages != nil,
+		initialMessageSources: cloneInt64s(messageSources), contextOverride: cloneContextMessages(contextOverride),
 		definitionVersion: g.definition.Version,
 		acceptedPlan:      clonePlan(accepted), planResponse: planResponse, planContext: planContext,
 		persistPlan: persist, hasAcceptedPlan: len(accepted) > 0,
@@ -442,9 +464,29 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 						return fmt.Errorf("caller message history changed at index %d", i)
 					}
 				}
-				for _, message := range call.initialMessages[state.UserMessagesCount:] {
+				oldUserCount := state.UserMessagesCount
+				if len(state.Context) != len(state.Messages) {
+					legacy, legacyErr := reconstructLegacyContext(state.Messages, state.UserMessages, call.initialMessageSources[:minInt(oldUserCount, len(call.initialMessageSources))])
+					if legacyErr == nil {
+						state.Context = legacy
+					}
+				}
+				contextValid := len(state.Context) == len(state.Messages)
+				if len(call.contextOverride) > 0 {
+					state.Context = cloneContextMessages(call.contextOverride)
+					state.Messages = contextTexts(state.Context)
+					contextValid = true
+				}
+				for i, message := range call.initialMessages[oldUserCount:] {
 					state.UserMessages = append(state.UserMessages, message)
 					state.Messages = append(state.Messages, message)
+					if contextValid {
+						var source int64
+						if oldUserCount+i < len(call.initialMessageSources) {
+							source = call.initialMessageSources[oldUserCount+i]
+						}
+						state.Context = append(state.Context, ContextMessage{Text: message, Kind: ContextUser, SourceSeq: source})
+					}
 				}
 				state.UserMessagesCount = len(call.initialMessages)
 			}
@@ -461,7 +503,9 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 		if len(data) == 0 {
 			return Result{Status: "failed", Events: events}, errors.New("Eino interrupted without writing a checkpoint")
 		}
-		return Result{Status: "paused", Checkpoint: data, Events: events}, nil
+		result := Result{Status: "paused", Checkpoint: data, Events: events}
+		result.Context = call.contextCopy()
+		return result, nil
 	}
 	if invokeErr != nil {
 		return Result{Status: "failed", Events: events}, fmt.Errorf("invoke Eino workflow graph: %w", invokeErr)
@@ -473,7 +517,9 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 	if status != "completed" {
 		return Result{Status: "failed", Events: events}, fmt.Errorf("Eino graph ended without a terminal status (output %T)", output)
 	}
-	return Result{Status: "completed", Events: events}, nil
+	result := Result{Status: "completed", Events: events}
+	result.Context = call.contextCopy()
+	return result, nil
 }
 
 func edgesFrom(edges []Edge, from string) []Edge {
@@ -590,7 +636,9 @@ func withRunState(ctx context.Context, fn func(*graphState, *runCall) error) err
 		if state.Version != call.definitionVersion {
 			return fmt.Errorf("%w: checkpoint=%s graph=%s", ErrIncompatibleCheckpoint, state.Version, call.definitionVersion)
 		}
-		return fn(state, call)
+		err := fn(state, call)
+		call.saveContext(state.Context)
+		return err
 	})
 }
 
@@ -661,7 +709,7 @@ func runCommandNode(ctx context.Context, node Node) error {
 			call.setCallbackError(err)
 			return err
 		}
-		state.Messages = append(state.Messages, response)
+		appendStateMessage(state, response, ContextAgent)
 		state.Failed = result.ExitCode != 0 && node.OnFailure == "stop"
 		return nil
 	})

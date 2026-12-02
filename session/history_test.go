@@ -129,6 +129,79 @@ func TestRewindRejectsUnknownAction(t *testing.T) {
 	}
 }
 
+func TestRewindCarriesKnownActionResultToNewCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	store, state := testStore(t)
+	initialCheckpoint := state.CheckpointID
+	advance, err := store.Claim(ctx, state.ID, state.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, launch, err := advance.Action(ctx, "1:command")
+	if err != nil || !launch || stored != nil {
+		t.Fatalf("initial action launch=%v result=%q err=%v", launch, stored, err)
+	}
+	if err := advance.SaveAction(ctx, "1:command", []byte(`{"exit_code":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := advance.Commit(ctx, "paused", []byte("graph"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewound, err := store.Rewind(ctx, paused.ID, paused.Revision, initialCheckpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := store.Claim(ctx, rewound.ID, rewound.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, launch, err := retry.Action(ctx, "1:command")
+	if err != nil || launch || string(got) != `{"exit_code":0}` {
+		t.Fatalf("rewound action launch=%v result=%q err=%v", launch, got, err)
+	}
+	_ = retry.Close()
+}
+
+func TestLegacyCheckpointReconstructsExactRepeatedMessageSources(t *testing.T) {
+	ctx := context.Background()
+	store, state := testStore(t)
+	state, err := store.Append(ctx, state.ID, state.Revision, "repeat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.Append(ctx, state.ID, state.Revision, "repeat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance, err := store.Claim(ctx, state.ID, state.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := advance.Commit(ctx, "paused", []byte("legacy-graph"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := store.Claim(ctx, paused.ID, paused.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claim.Close()
+	events, err := store.Events(ctx, state.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected []int64
+	for _, event := range events {
+		if event.Type == "message" {
+			expected = append(expected, event.Seq)
+		}
+	}
+	if len(claim.Messages) != 2 || claim.Messages[0] != "repeat" || claim.Messages[1] != "repeat" || len(claim.MessageSources) != 2 || claim.MessageSources[0] != expected[0] || claim.MessageSources[1] != expected[1] {
+		t.Fatalf("legacy messages=%q sources=%v expected=%v", claim.Messages, claim.MessageSources, expected)
+	}
+}
+
 func TestForkRejectsUnknownActionOutsideSelectedCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	store, state := testStore(t)
@@ -185,7 +258,7 @@ func TestSchemaV3MigratesCheckpointHistory(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 5 {
+	if version != 6 {
 		t.Fatalf("schema version=%d", version)
 	}
 	var columns int

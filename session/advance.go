@@ -17,13 +17,15 @@ import (
 // Close releases the OS lock while deliberately leaving its owner token in
 // SQLite so an abandoned attempt cannot be mistaken for a clean session.
 type Advance struct {
-	Session      Session
-	Checkpoint   []byte
-	Messages     []string
-	messageSeq   int64
-	Plan         []PlanStep
-	PlanResponse string
-	PlanContext  string
+	Session        Session
+	Checkpoint     []byte
+	Messages       []string
+	MessageSources []int64
+	Context        []byte
+	messageSeq     int64
+	Plan           []PlanStep
+	PlanResponse   string
+	PlanContext    string
 
 	store     *Store
 	base      Session
@@ -165,7 +167,11 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 	if err != nil {
 		return nil, err
 	}
-	messages, messageSeq, err := readCheckpointMessagesTx(ctx, tx, id, current.CheckpointID)
+	messages, messageSources, messageSeq, err := readCheckpointMessagesTx(ctx, tx, id, current.CheckpointID)
+	if err != nil {
+		return nil, err
+	}
+	contextData, err := readCheckpointContextTx(ctx, tx, id, current.CheckpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,14 +183,16 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 		return nil, databaseError("commit session claim", err)
 	}
 	advance := &Advance{
-		Session:    current,
-		Checkpoint: checkpoint,
-		Messages:   messages,
-		messageSeq: messageSeq,
-		store:      s,
-		base:       current,
-		token:      token,
-		lock:       lock,
+		Session:        current,
+		Checkpoint:     checkpoint,
+		Messages:       messages,
+		MessageSources: messageSources,
+		Context:        contextData,
+		messageSeq:     messageSeq,
+		store:          s,
+		base:           current,
+		token:          token,
+		lock:           lock,
 	}
 	advance.Plan, advance.PlanResponse, advance.PlanContext = plan, response, planContext
 	keepLock = true
@@ -328,6 +336,11 @@ func (a *Advance) SaveAction(ctx context.Context, key string, result []byte) err
 // pending confirmation retain the previous checkpoint; pauses and completion
 // create a new checkpoint, with nil graph bytes permitted on completion.
 func (a *Advance) Commit(ctx context.Context, status string, checkpoint []byte, events []Event) (Session, error) {
+	return a.CommitWithContext(ctx, status, checkpoint, a.Context, events)
+}
+
+// CommitWithContext stores explicit message provenance with a new graph checkpoint.
+func (a *Advance) CommitWithContext(ctx context.Context, status string, checkpoint, contextData []byte, events []Event) (Session, error) {
 	if err := checkContext(ctx); err != nil {
 		return Session{}, err
 	}
@@ -378,8 +391,14 @@ func (a *Advance) Commit(ctx context.Context, status string, checkpoint []byte, 
 		if err != nil {
 			return Session{}, fmt.Errorf("encode checkpoint messages: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, event_seq, messages, status)
-			VALUES(?, ?, ?, ?, ?, ?, ?)`, a.base.ID, checkpointID, a.base.Revision+1, checkpoint, a.messageSeq, messages, status); err != nil {
+		if len(contextData) == 0 {
+			contextData = []byte("[]")
+		}
+		if !json.Valid(contextData) {
+			return Session{}, invalid("checkpoint context must be valid JSON")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, event_seq, messages, context, status)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, a.base.ID, checkpointID, a.base.Revision+1, checkpoint, a.messageSeq, messages, contextData, status); err != nil {
 			return Session{}, databaseError("insert session checkpoint", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)
