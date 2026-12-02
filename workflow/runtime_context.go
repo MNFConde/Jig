@@ -21,6 +21,11 @@ type runCall struct {
 	initialMessages    []string
 	hasInitialMessages bool
 	definitionVersion  string
+	acceptedPlan       []PlanStep
+	hasAcceptedPlan    bool
+	planResponse       string
+	planContext        string
+	persistPlan        func(context.Context, []PlanStep, string, string) error
 }
 
 func callFromContext(ctx context.Context) (*runCall, bool) {

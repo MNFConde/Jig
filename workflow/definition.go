@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	SchemaVersion    = 1
-	DefaultTimeoutMS = 30_000
-	MaximumTimeoutMS = 600_000
+	SchemaVersion              = 1
+	GeneratedPlanSchemaVersion = 2
+	DefaultTimeoutMS           = 30_000
+	MaximumTimeoutMS           = 600_000
 
 	KindPlan    = "plan"
 	KindSplit   = "split"
@@ -32,12 +33,21 @@ const (
 // Definition is the normalized, executable form of one workflow JSON v1 file.
 // Version is derived from canonical normalized JSON and is never read from JSON.
 type Definition struct {
-	SchemaVersion int      `json:"schema_version"`
-	Start         string   `json:"start"`
-	Steps         []string `json:"steps"`
-	Nodes         []Node   `json:"nodes"`
-	Edges         []Edge   `json:"edges"`
-	Version       string   `json:"-"`
+	SchemaVersion int          `json:"schema_version"`
+	Start         string       `json:"start"`
+	Steps         []string     `json:"steps"`
+	Model         *ModelConfig `json:"model,omitempty"`
+	Nodes         []Node       `json:"nodes"`
+	Edges         []Edge       `json:"edges"`
+	Version       string       `json:"-"`
+}
+
+// ModelConfig selects an optional model adapter for generated-plan workflows.
+type ModelConfig struct {
+	Model     string `json:"model"`
+	BaseURL   string `json:"base_url"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
 }
 
 // Node defines one configured workflow stage.
@@ -77,22 +87,40 @@ func Parse(input []byte) (Definition, error) {
 
 func normalize(definition Definition) (Definition, error) {
 	definition.Version = ""
-	if definition.SchemaVersion != SchemaVersion {
-		return Definition{}, fmt.Errorf("schema_version must be %d", SchemaVersion)
+	if definition.SchemaVersion != SchemaVersion && definition.SchemaVersion != GeneratedPlanSchemaVersion {
+		return Definition{}, fmt.Errorf("schema_version must be %d or %d", SchemaVersion, GeneratedPlanSchemaVersion)
 	}
 	if !validID(definition.Start) {
 		return Definition{}, errors.New("start must be a valid node ID")
 	}
-	if len(definition.Steps) == 0 {
-		return Definition{}, errors.New("steps must contain at least one non-empty title")
-	}
-	for i, title := range definition.Steps {
-		definition.Steps[i] = strings.TrimSpace(title)
-		if definition.Steps[i] == "" {
-			return Definition{}, fmt.Errorf("steps[%d] must be non-empty", i)
+	if definition.SchemaVersion == SchemaVersion {
+		if len(definition.Steps) == 0 {
+			return Definition{}, errors.New("steps must contain at least one non-empty title")
 		}
-		if strings.IndexByte(title, 0) >= 0 {
-			return Definition{}, fmt.Errorf("steps[%d] contains a NUL byte", i)
+		for i, title := range definition.Steps {
+			definition.Steps[i] = strings.TrimSpace(title)
+			if definition.Steps[i] == "" {
+				return Definition{}, fmt.Errorf("steps[%d] must be non-empty", i)
+			}
+			if strings.IndexByte(title, 0) >= 0 {
+				return Definition{}, fmt.Errorf("steps[%d] contains a NUL byte", i)
+			}
+		}
+	} else if definition.Steps != nil {
+		return Definition{}, errors.New("schema_version 2 must omit steps")
+	}
+	if definition.SchemaVersion != GeneratedPlanSchemaVersion && definition.Model != nil {
+		return Definition{}, errors.New("schema_version 1 must omit model")
+	}
+	if definition.Model != nil {
+		definition.Model.Model = strings.TrimSpace(definition.Model.Model)
+		definition.Model.BaseURL = strings.TrimSpace(definition.Model.BaseURL)
+		definition.Model.APIKeyEnv = strings.TrimSpace(definition.Model.APIKeyEnv)
+		if definition.Model.Model == "" || definition.Model.BaseURL == "" {
+			return Definition{}, errors.New("model.model and model.base_url must be non-empty")
+		}
+		if definition.Model.TimeoutMS < 0 || definition.Model.TimeoutMS > MaximumTimeoutMS {
+			return Definition{}, fmt.Errorf("model.timeout_ms must be between 0 and %d", MaximumTimeoutMS)
 		}
 	}
 	if len(definition.Nodes) == 0 {

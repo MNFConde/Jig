@@ -19,9 +19,12 @@ import (
 // Close releases the OS lock while deliberately leaving its owner token in
 // SQLite so an abandoned attempt cannot be mistaken for a clean session.
 type Advance struct {
-	Session    Session
-	Checkpoint []byte
-	Messages   []string
+	Session      Session
+	Checkpoint   []byte
+	Messages     []string
+	Plan         []PlanStep
+	PlanResponse string
+	PlanContext  string
 
 	store     *Store
 	base      Session
@@ -30,6 +33,72 @@ type Advance struct {
 	mu        sync.Mutex
 	closed    bool
 	committed bool
+}
+
+// PlanStep stores an accepted workflow step without importing workflow.
+type PlanStep struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// SavePlan durably records an accepted plan and its source responses before
+// the workflow can execute a step.
+func (a *Advance) SavePlan(ctx context.Context, plan []PlanStep, response, planContext string) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active() {
+		return ErrConflict
+	}
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		return fmt.Errorf("encode accepted plan: %w", err)
+	}
+	tx, err := a.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return databaseError("begin plan persistence", err)
+	}
+	defer tx.Rollback()
+	if err := a.assertOwnerTx(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_plans(session_id, workflow_version, steps, plan_response, plan_context)
+		VALUES(?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET workflow_version=excluded.workflow_version,
+		steps=excluded.steps, plan_response=excluded.plan_response, plan_context=excluded.plan_context`,
+		a.base.ID, a.base.WorkflowVersion, encoded, response, planContext)
+	if err != nil {
+		return databaseError("persist session plan", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return databaseError("commit session plan", err)
+	}
+	a.Plan, a.PlanResponse, a.PlanContext = append([]PlanStep(nil), plan...), response, planContext
+	return nil
+}
+
+func readPlanTx(ctx context.Context, tx *sql.Tx, id, version string) ([]PlanStep, string, string, error) {
+	var raw []byte
+	var storedVersion, response, contextText string
+	err := tx.QueryRowContext(ctx, `SELECT workflow_version, steps, plan_response, plan_context FROM session_plans WHERE session_id=?`, id).
+		Scan(&storedVersion, &raw, &response, &contextText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", "", nil
+	}
+	if err != nil {
+		return nil, "", "", databaseError("read session plan", err)
+	}
+	if storedVersion != version {
+		return nil, "", "", invalid("saved plan belongs to a different workflow version")
+	}
+	var plan []PlanStep
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return nil, "", "", fmt.Errorf("decode saved plan: %w", err)
+		}
+	}
+	return plan, response, contextText, nil
 }
 
 // Claim obtains the nonblocking per-session OS lock and installs a new durable
@@ -97,6 +166,10 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 	if err != nil {
 		return nil, err
 	}
+	plan, response, planContext, err := readPlanTx(ctx, tx, id, current.WorkflowVersion)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, databaseError("commit session claim", err)
 	}
@@ -109,6 +182,7 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 		token:      token,
 		lock:       lock,
 	}
+	advance.Plan, advance.PlanResponse, advance.PlanContext = plan, response, planContext
 	keepLock = true
 	return advance, nil
 }

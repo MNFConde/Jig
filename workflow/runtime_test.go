@@ -110,6 +110,74 @@ func TestAgentOnlyWorkflowPausesAtCheckpointBridgeAndCompletes(t *testing.T) {
 	}
 }
 
+func TestGeneratedPlanRunsAndResumesInSavedOrder(t *testing.T) {
+	d := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})
+	d.SchemaVersion, d.Steps = GeneratedPlanSchemaVersion, nil
+	d, err := normalize(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var splitCalls int
+	var phases []AgentInput
+	agent := func(_ context.Context, input AgentInput) (string, error) {
+		switch input.Kind {
+		case KindSplit:
+			splitCalls++
+			return `{"steps":[{"id":"inspect","title":"Inspect"},{"id":"verify","title":"Verify"}]}`, nil
+		case KindAgent:
+			phases = append(phases, input)
+		}
+		return "ok", nil
+	}
+	first, err := graph.Run(context.Background(), nil, []string{"task"}, agent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != "paused" {
+		t.Fatalf("first status = %q", first.Status)
+	}
+	if got := eventTypes(first.Events); !reflect.DeepEqual(got, []string{"plan", "split", "phase", "step_completed"}) {
+		t.Fatalf("events = %v", got)
+	}
+	second, err := graph.Run(context.Background(), first.Checkpoint, []string{"task"}, agent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != "completed" {
+		t.Fatalf("second status = %q", second.Status)
+	}
+	if splitCalls != 1 || len(phases) != 2 {
+		t.Fatalf("split calls=%d phases=%d", splitCalls, len(phases))
+	}
+	if phases[0].StepID != "inspect" || phases[1].StepID != "verify" {
+		t.Fatalf("phase order/IDs = %+v", phases)
+	}
+	for _, input := range phases {
+		if len(input.Plan) != 2 || input.Plan[0].ID != "inspect" || input.Plan[1].ID != "verify" {
+			t.Fatalf("phase plan = %+v", input.Plan)
+		}
+	}
+}
+
+func TestParsePlanRejectsInvalidStructuredPlans(t *testing.T) {
+	for _, raw := range []string{
+		`{"steps":[]}`,
+		`{"steps":[{"id":"x","title":"one"},{"id":"x","title":"two"}]}`,
+		`{"steps":[{"id":"x","title":" "}]}`,
+		`{"steps":[{"id":"x","title":"one","extra":true}]}`,
+		`{"steps":[{"id":"bad id","title":"one"}]}`,
+		`{"steps":[{"id":"x","title":"one"}]} {}`,
+	} {
+		if _, err := ParsePlan([]byte(raw)); err == nil {
+			t.Errorf("ParsePlan(%s) succeeded", raw)
+		}
+	}
+}
+
 func TestCommandResultReachesAgentAndFailurePoliciesApply(t *testing.T) {
 	base := testDefinition(
 		Node{ID: "test", Kind: KindCommand, Prompt: "Review the command result.", Argv: []string{"sh", "-c", "exit 7"}, OnFailure: "stop", TimeoutMS: 1234},

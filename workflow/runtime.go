@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -19,15 +22,26 @@ type AgentInput struct {
 	Kind       string
 	Prompt     string
 	Step       int
+	StepID     string
 	StepTitle  string
+	Plan       []PlanStep
 	Messages   []string
 	TestResult *CommandResult
+}
+
+// PlanStep is one stable, ordered item in an accepted execution plan.
+type PlanStep struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // FixedAgent provides deterministic responses for local workflow validation.
 func FixedAgent(_ context.Context, input AgentInput) (string, error) {
 	if input.Kind == KindSplit {
-		return input.StepTitle, nil
+		if input.Step > 0 {
+			return input.StepTitle, nil
+		}
+		return `{"steps":[{"id":"step-1","title":"Complete requested work"}]}`, nil
 	}
 	if input.TestResult != nil {
 		return fmt.Sprintf("command exited with code %d", input.TestResult.ExitCode), nil
@@ -64,6 +78,7 @@ type Event struct {
 }
 
 var ErrIncompatibleCheckpoint = errors.New("workflow checkpoint belongs to a different definition")
+var ErrInvalidPlan = errors.New("invalid_plan")
 
 const (
 	pauseBridgeID = "__jig_pause_bridge"
@@ -77,13 +92,17 @@ type Graph struct {
 }
 
 type graphState struct {
-	Version           string   `json:"version"`
-	Messages          []string `json:"messages"`
-	UserMessages      []string `json:"user_messages"`
-	UserMessagesCount int      `json:"user_messages_count"`
-	Step              int      `json:"step"`
-	StepTitle         string   `json:"step_title"`
-	Failed            bool     `json:"failed"`
+	Version           string     `json:"version"`
+	Messages          []string   `json:"messages"`
+	UserMessages      []string   `json:"user_messages"`
+	UserMessagesCount int        `json:"user_messages_count"`
+	Step              int        `json:"step"`
+	StepTitle         string     `json:"step_title"`
+	StepID            string     `json:"step_id,omitempty"`
+	Plan              []PlanStep `json:"plan,omitempty"`
+	PlanResponse      string     `json:"plan_response,omitempty"`
+	PlanContext       string     `json:"plan_context,omitempty"`
+	Failed            bool       `json:"failed"`
 }
 
 func init() {
@@ -127,10 +146,21 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			return &graphState{Version: normalized.Version, Step: 1}
 		}
 		messages := cloneStrings(call.initialMessages)
+		plan := clonePlan(call.acceptedPlan)
+		if len(plan) == 0 && normalized.SchemaVersion == SchemaVersion {
+			for i, title := range normalized.Steps {
+				plan = append(plan, PlanStep{ID: fmt.Sprintf("step-%d", i+1), Title: title})
+			}
+		}
+		first := PlanStep{}
+		if len(plan) > 0 {
+			first = plan[0]
+		}
 		return &graphState{
 			Version: normalized.Version, Messages: cloneStrings(messages),
 			UserMessages: messages, UserMessagesCount: len(messages),
-			Step: 1, StepTitle: normalized.Steps[0],
+			Step: 1, StepTitle: first.Title, StepID: first.ID, Plan: plan,
+			PlanResponse: call.planResponse, PlanContext: call.planContext,
 		}
 	}
 	graph := compose.NewGraph[bool, bool](compose.WithGenLocalState(stateGenerator))
@@ -138,11 +168,16 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 	planNode := nodes[planID]
 	if err := graph.AddLambdaNode(planID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 		return true, withRunState(ctx, func(state *graphState, call *runCall) error {
-			input := makeAgentInput(planNode, 0, "", state.Messages, nil)
-			response, err := callAgent(ctx, call, input)
-			if err != nil {
-				return err
+			response := call.planContext
+			if !call.hasAcceptedPlan {
+				input := makeAgentInput(planNode, 0, "", state.Messages, nil)
+				var err error
+				response, err = callAgent(ctx, call, input)
+				if err != nil {
+					return err
+				}
 			}
+			state.PlanContext = response
 			state.Messages = append(state.Messages, response)
 			return call.appendEvent("plan", planNode.ID, 0, phaseEventData{Prompt: planNode.Prompt, AgentResponse: response})
 		})
@@ -153,20 +188,50 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 	splitNode := nodes[splitID]
 	if err := graph.AddLambdaNode(splitID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 		return true, withRunState(ctx, func(state *graphState, call *runCall) error {
-			responses := make([]string, 0, len(normalized.Steps))
-			for i, title := range normalized.Steps {
-				input := makeAgentInput(splitNode, i+1, title, state.Messages, nil)
+			responses := make([]string, 0, len(state.Plan))
+			if call.hasAcceptedPlan {
+				responses = append(responses, state.PlanResponse)
+				state.Messages = append(state.Messages, state.PlanResponse)
+			} else if normalized.SchemaVersion == SchemaVersion {
+				for i, step := range state.Plan {
+					input := makeAgentInput(splitNode, i+1, step.Title, state.Messages, nil)
+					response, err := callAgent(ctx, call, input)
+					if err != nil {
+						return err
+					}
+					responses = append(responses, response)
+					state.Messages = append(state.Messages, response)
+				}
+			} else {
+				input := makeAgentInput(splitNode, 0, "", state.Messages, nil)
+				input.Plan = clonePlan(state.Plan)
 				response, err := callAgent(ctx, call, input)
 				if err != nil {
 					return err
 				}
-				responses = append(responses, response)
+				steps, err := ParsePlan([]byte(response))
+				if err != nil {
+					call.setCallbackError(fmt.Errorf("%w: %v", ErrInvalidPlan, err))
+					_ = call.appendEvent("invalid_plan", splitNode.ID, 0, map[string]string{"code": "invalid_plan", "message": err.Error()})
+					return fmt.Errorf("invalid_plan: %w", err)
+				}
+				if call.persistPlan != nil {
+					if err := call.persistPlan(ctx, steps, response, state.PlanContext); err != nil {
+						return err
+					}
+				}
+				state.Plan, state.PlanResponse = clonePlan(steps), response
 				state.Messages = append(state.Messages, response)
+				responses = append(responses, response)
+			}
+			if len(state.Plan) == 0 {
+				return errors.New("execution plan is empty")
 			}
 			state.Step = 1
-			state.StepTitle = normalized.Steps[0]
+			state.StepTitle, state.StepID = state.Plan[0].Title, state.Plan[0].ID
 			return call.appendEvent("split", splitNode.ID, 0, splitEventData{
-				Prompt: splitNode.Prompt, Steps: cloneStrings(normalized.Steps), AgentResponses: responses,
+				Prompt: splitNode.Prompt, Steps: planTitles(state.Plan), AgentResponses: responses,
+				Plan: clonePlan(state.Plan),
 			})
 		})
 	})); err != nil {
@@ -179,6 +244,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			if err := graph.AddLambdaNode(node.ID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 				return true, withRunState(ctx, func(state *graphState, call *runCall) error {
 					input := makeAgentInput(node, state.Step, state.StepTitle, state.Messages, nil)
+					input.StepID, input.Plan = state.StepID, clonePlan(state.Plan)
 					response, err := callAgent(ctx, call, input)
 					if err != nil {
 						return err
@@ -203,7 +269,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 	stepEndNode := nodes[stepEndID]
 	if err := graph.AddLambdaNode(stepEndID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 		return true, withRunState(ctx, func(state *graphState, call *runCall) error {
-			if state.Step < 1 || state.Step > len(normalized.Steps) {
+			if state.Step < 1 || state.Step > len(state.Plan) {
 				return fmt.Errorf("step_end received invalid step index %d", state.Step)
 			}
 			return call.appendEvent("step_completed", stepEndNode.ID, state.Step, stepCompletedData{StepTitle: state.StepTitle})
@@ -217,7 +283,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 			if err != nil {
 				return "", err
 			}
-			if state.Step < len(normalized.Steps) {
+			if state.Step < len(state.Plan) {
 				return pauseBridgeID, nil
 			}
 			return finishID, nil
@@ -227,11 +293,11 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 	if err := graph.AddLambdaNode(pauseBridgeID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 		return true, withRunState(ctx, func(state *graphState, _ *runCall) error {
 			nextStep := state.Step + 1
-			if nextStep > len(normalized.Steps) {
+			if nextStep > len(state.Plan) {
 				return fmt.Errorf("pause bridge advanced beyond final step")
 			}
 			state.Step = nextStep
-			state.StepTitle = normalized.Steps[nextStep-1]
+			state.StepTitle, state.StepID = state.Plan[nextStep-1].Title, state.Plan[nextStep-1].ID
 			state.Failed = false
 			return nil
 		})
@@ -241,7 +307,7 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 	if err := graph.AddLambdaNode(finishID, compose.InvokableLambda(func(ctx context.Context, _ bool) (bool, error) {
 		return true, withRunState(ctx, func(state *graphState, call *runCall) error {
 			call.setStatus("completed")
-			return call.appendEvent("finished", finishID, len(normalized.Steps), finishedData{StepsCompleted: len(normalized.Steps)})
+			return call.appendEvent("finished", finishID, len(state.Plan), finishedData{StepsCompleted: len(state.Plan)})
 		})
 	})); err != nil {
 		return nil, fmt.Errorf("add finish node %q: %w", finishID, err)
@@ -320,6 +386,11 @@ func Compile(ctx context.Context, definition Definition) (*Graph, error) {
 // Run executes the graph to the next plan-step boundary, completion, or failure.
 // The returned checkpoint is opaque and belongs to the caller to commit alongside events.
 func (g *Graph) Run(ctx context.Context, checkpoint []byte, messages []string, agent Agent, execute ExecuteCommand) (Result, error) {
+	return g.RunWithPlan(ctx, checkpoint, messages, agent, execute, nil, "", "", nil)
+}
+
+// RunWithPlan resumes an accepted plan independently of the Eino checkpoint.
+func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []string, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error) (Result, error) {
 	if g == nil || g.runnable == nil {
 		return Result{Status: "failed"}, errors.New("workflow graph is not compiled")
 	}
@@ -334,6 +405,8 @@ func (g *Graph) Run(ctx context.Context, checkpoint []byte, messages []string, a
 		agent: agent, execute: execute,
 		initialMessages: cloneStrings(messages), hasInitialMessages: messages != nil,
 		definitionVersion: g.definition.Version,
+		acceptedPlan:      clonePlan(accepted), planResponse: planResponse, planContext: planContext,
+		persistPlan: persist, hasAcceptedPlan: len(accepted) > 0,
 	}
 	ctx = context.WithValue(ctx, runCallContextKey{}, call)
 	ctx = context.WithValue(ctx, checkpointStoreContextKey{}, store)
@@ -349,6 +422,16 @@ func (g *Graph) Run(ctx context.Context, checkpoint []byte, messages []string, a
 			}
 			if state.Version != g.definition.Version {
 				return fmt.Errorf("%w: checkpoint=%s graph=%s", ErrIncompatibleCheckpoint, state.Version, g.definition.Version)
+			}
+			// Historical v1 checkpoints predate structured plan fields. Rebuild the
+			// same deterministic IDs from their pinned v1 snapshot before resuming.
+			if len(state.Plan) == 0 && g.definition.SchemaVersion == SchemaVersion {
+				for i, title := range g.definition.Steps {
+					state.Plan = append(state.Plan, PlanStep{ID: fmt.Sprintf("step-%d", i+1), Title: title})
+				}
+			}
+			if state.Step > 0 && state.Step <= len(state.Plan) && state.StepID == "" {
+				state.StepID, state.StepTitle = state.Plan[state.Step-1].ID, state.Plan[state.Step-1].Title
 			}
 			if call.hasInitialMessages {
 				if len(call.initialMessages) < state.UserMessagesCount {
@@ -410,9 +493,10 @@ type phaseEventData struct {
 }
 
 type splitEventData struct {
-	Prompt         string   `json:"prompt"`
-	Steps          []string `json:"steps"`
-	AgentResponses []string `json:"agent_responses"`
+	Prompt         string     `json:"prompt"`
+	Steps          []string   `json:"steps"`
+	AgentResponses []string   `json:"agent_responses"`
+	Plan           []PlanStep `json:"plan,omitempty"`
 }
 
 type commandEventData struct {
@@ -435,6 +519,62 @@ func makeAgentInput(node Node, step int, title string, messages []string, result
 		NodeID: node.ID, Kind: node.Kind, Prompt: node.Prompt,
 		Step: step, StepTitle: title, Messages: cloneStrings(messages), TestResult: result,
 	}
+}
+
+// ParsePlan strictly decodes and validates one structured split response.
+func ParsePlan(data []byte) ([]PlanStep, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var result struct {
+		Steps []PlanStep `json:"steps"`
+	}
+	if err := decoder.Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode plan JSON: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, errors.New("plan JSON has multiple top-level values")
+		}
+		return nil, fmt.Errorf("decode trailing plan JSON: %w", err)
+	}
+	if len(result.Steps) == 0 {
+		return nil, errors.New("steps must contain at least one item")
+	}
+	seen := make(map[string]bool, len(result.Steps))
+	for i := range result.Steps {
+		step := &result.Steps[i]
+		step.ID, step.Title = strings.TrimSpace(step.ID), strings.TrimSpace(step.Title)
+		if !validID(step.ID) {
+			return nil, fmt.Errorf("steps[%d].id must be a valid non-empty ID", i)
+		}
+		if seen[step.ID] {
+			return nil, fmt.Errorf("steps[%d].id %q is duplicated", i, step.ID)
+		}
+		seen[step.ID] = true
+		if step.Title == "" {
+			return nil, fmt.Errorf("steps[%d].title must be non-empty", i)
+		}
+		if strings.IndexByte(step.Title, 0) >= 0 {
+			return nil, fmt.Errorf("steps[%d].title contains a NUL byte", i)
+		}
+	}
+	return result.Steps, nil
+}
+
+func clonePlan(plan []PlanStep) []PlanStep {
+	if plan == nil {
+		return nil
+	}
+	return append([]PlanStep(nil), plan...)
+}
+
+func planTitles(plan []PlanStep) []string {
+	titles := make([]string, len(plan))
+	for i, step := range plan {
+		titles[i] = step.Title
+	}
+	return titles
 }
 
 func withRunState(ctx context.Context, fn func(*graphState, *runCall) error) error {

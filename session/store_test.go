@@ -79,6 +79,40 @@ func TestCreateBindsPublishedSnapshotAndInitialCheckpoint(t *testing.T) {
 	}
 }
 
+func TestVersionOneDatabaseMigratesToPlanTable(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DROP TABLE session_plans; PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var version int
+	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 {
+		t.Fatalf("database schema version = %d, want 2", version)
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_plans'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("session_plans table was not created during v1 migration")
+	}
+}
+
 func TestAppendAdvancesRevisionAndPersistsOrderedEvent(t *testing.T) {
 	ctx := context.Background()
 	store, before := testStore(t)

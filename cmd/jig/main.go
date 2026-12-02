@@ -36,6 +36,7 @@ type response struct {
 	CheckpointID    string           `json:"checkpoint_id,omitempty"`
 	WorkflowVersion string           `json:"workflow_version,omitempty"`
 	Status          string           `json:"status"`
+	Diagnostic      string           `json:"diagnostic,omitempty"`
 	Events          *[]session.Event `json:"events,omitempty"`
 	Error           *responseError   `json:"error,omitempty"`
 }
@@ -51,7 +52,7 @@ func sessionResponse(state session.Session) response {
 	}
 	return response{
 		SessionID: state.ID, Revision: new(state.Revision), Status: state.Status,
-		CheckpointID: state.CheckpointID, WorkflowVersion: state.WorkflowVersion,
+		CheckpointID: state.CheckpointID, WorkflowVersion: state.WorkflowVersion, Diagnostic: state.Diagnostic,
 	}
 }
 
@@ -114,6 +115,8 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 
 func classifyError(err error) (int, string) {
 	switch {
+	case errors.Is(err, jig.ErrInvalidPlan):
+		return 1, "invalid_plan"
 	case errors.Is(err, session.ErrNotFound):
 		return 2, "not_found"
 	case errors.Is(err, session.ErrInvalid):

@@ -32,6 +32,7 @@ type Session struct {
 	CheckpointID    string `json:"checkpoint_id"`
 	WorkflowVersion string `json:"workflow_version"`
 	Status          string `json:"status"`
+	Diagnostic      string `json:"diagnostic,omitempty"`
 	WorkDir         string `json:"-"`
 }
 
@@ -333,10 +334,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
 	}
-	if version > 1 {
-		return fmt.Errorf("session database schema version %d is newer than supported version 1", version)
+	if version > 2 {
+		return fmt.Errorf("session database schema version %d is newer than supported version 2", version)
 	}
-	if version == 1 {
+	if version == 2 {
 		if err := tx.Commit(); err != nil {
 			return databaseError("finish session schema check", err)
 		}
@@ -387,13 +388,20 @@ func (s *Store) migrate(ctx context.Context) error {
 			PRIMARY KEY(session_id, initial_checkpoint_id, action_key),
 			FOREIGN KEY(session_id, initial_checkpoint_id) REFERENCES checkpoints(session_id, checkpoint_id)
 		)`,
+		`CREATE TABLE IF NOT EXISTS session_plans (
+			session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+			workflow_version TEXT NOT NULL,
+			steps BLOB,
+			plan_response TEXT NOT NULL DEFAULT '',
+			plan_context TEXT NOT NULL DEFAULT ''
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return databaseError("create session schema", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
 		return databaseError("set session schema version", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -440,6 +448,21 @@ func readSession(ctx context.Context, db *sql.DB, id string) (Session, error) {
 	}
 	if err != nil {
 		return Session{}, databaseError("read session", err)
+	}
+	if result.Status == "failed" {
+		var raw []byte
+		if err := db.QueryRowContext(ctx, `SELECT data FROM events WHERE session_id=? AND event_type='invalid_plan' ORDER BY seq DESC LIMIT 1`, id).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Session{}, databaseError("read session diagnostic", err)
+		}
+		if len(raw) > 0 {
+			var diagnostic struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(raw, &diagnostic); err != nil {
+				return Session{}, fmt.Errorf("decode session diagnostic: %w", err)
+			}
+			result.Diagnostic = diagnostic.Message
+		}
 	}
 	return result, nil
 }

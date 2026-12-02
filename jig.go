@@ -19,12 +19,22 @@ type Service struct {
 	agent workflow.Agent
 }
 
+var ErrInvalidPlan = errors.New("invalid_plan")
+
 func Open(ctx context.Context, path string) (*Service, error) {
+	return OpenWithAgent(ctx, path, workflow.FixedAgent)
+}
+
+// OpenWithAgent opens the core service with an injected Agent implementation.
+func OpenWithAgent(ctx context.Context, path string, agent workflow.Agent) (*Service, error) {
 	store, err := session.Open(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, agent: workflow.FixedAgent}, nil
+	if agent == nil {
+		agent = workflow.FixedAgent
+	}
+	return &Service{store: store, agent: agent}, nil
 }
 
 func (s *Service) Close() error { return s.store.Close() }
@@ -138,11 +148,44 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	if err != nil {
 		return state, fmt.Errorf("compile pinned workflow: %w", err)
 	}
-	result, runErr := graph.Run(ctx, attempt.Checkpoint, attempt.Messages, s.agent,
+	acceptedPlan := make([]workflow.PlanStep, len(attempt.Plan))
+	for i, step := range attempt.Plan {
+		acceptedPlan[i] = workflow.PlanStep{ID: step.ID, Title: step.Title}
+	}
+	result, runErr := graph.RunWithPlan(ctx, attempt.Checkpoint, attempt.Messages, s.agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {
 			return runAction(ctx, attempt, node, step)
+		}, acceptedPlan, attempt.PlanResponse, attempt.PlanContext,
+		func(ctx context.Context, plan []workflow.PlanStep, response, planContext string) error {
+			stored := make([]session.PlanStep, len(plan))
+			for i, item := range plan {
+				stored[i] = session.PlanStep{ID: item.ID, Title: item.Title}
+			}
+			return attempt.SavePlan(ctx, stored, response, planContext)
 		})
 	if runErr != nil {
+		if errors.Is(runErr, workflow.ErrInvalidPlan) {
+			events := make([]session.Event, 0, len(result.Events)+1)
+			for _, event := range result.Events {
+				events = append(events, session.Event{Type: event.Type, NodeID: event.NodeID, Step: event.Step, Data: event.Data})
+			}
+			events = append(events, session.Event{Type: "failed"})
+			committed, err := attempt.Commit(ctx, "failed", attempt.Checkpoint, events)
+			if err != nil {
+				return state, err
+			}
+			var detail struct {
+				Message string `json:"message"`
+			}
+			for _, event := range result.Events {
+				if event.Type == "invalid_plan" {
+					_ = json.Unmarshal(event.Data, &detail)
+					break
+				}
+			}
+			committed.Diagnostic = detail.Message
+			return committed, fmt.Errorf("%w: %s", ErrInvalidPlan, detail.Message)
+		}
 		if !errors.Is(runErr, session.ErrPending) {
 			return state, runErr
 		}
