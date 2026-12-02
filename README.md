@@ -30,8 +30,8 @@ bin/jig --db "$db" session resume --session "$id" --revision 2
 bin/jig --db "$db" session events --session "$id" --format jsonl
 ```
 
-第一次推进返回 `paused`，第二次返回 `completed`。用 `session status --session ID` 查询状态，用最近返回的 `revision` 提交下一次变更。配置格式、稳定的错误码和事件序号见[首版契约](docs/contracts.md)。
+第一次推进返回 `paused`，第二次返回 `completed`。用 `session status --session ID` 查询状态，用最近返回的 `revision` 提交下一次变更。配置格式、稳定的错误码和事件序号见[首版契约](docs/10-contracts.md)。
 
-`make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/phase0.md)。用 `pnpm --dir web run dev` 启动编辑器开发预览，按 Ctrl+C 停止。
+`make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/testing/phase0.md)。用 `pnpm --dir web run dev` 启动编辑器开发预览，按 Ctrl+C 停止。
 
 从[文档地图](docs/README.md)进入需求、架构和阶段计划。当前项目步骤见[执行清单](todo.todo)。
