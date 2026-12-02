@@ -50,4 +50,15 @@ examples/run-phase3-legacy-compat.sh
 
 脚本断言旧会话仍绑定阶段 2 版本、revision 2 的旧值在恢复后冲突、第二个计划步骤确实执行，且 `checks.log` 和持久 `command` 事件都恰好计数两次。
 
-预验收于 2026-12-03 在阶段 3.6 commit `3933fe8` 上通过（该实现已合入主仓 `5060d7b`）。旧版本为 `sha256:9580828396007ea7cfee27fb1e14743c6e47ffd0907eaa35a451acdd7307c54a`，另行激活的版本为 `sha256:1d3b1bd099b00513bf3775c9f0882663313a315cb8f54378ae9fb44cce56d3e9`；旧会话恢复为 `completed`、revision 3，动作总数为 2，旧 revision 返回冲突退出码 3。产物位于 `/tmp/jig-phase3-compat.5i8vGZ`。阶段 3.7 合入后必须在最终 checkout 重跑此脚本，再更新本记录和执行清单。
+2026-12-03 使用包含压缩功能的最终阶段 3 构建复跑通过。旧版本为 `sha256:9580828396007ea7cfee27fb1e14743c6e47ffd0907eaa35a451acdd7307c54a`，另行激活的版本为 `sha256:1d3b1bd099b00513bf3775c9f0882663313a315cb8f54378ae9fb44cce56d3e9`。旧会话恢复为 `completed`、revision 3，动作总数为 2，旧 revision 返回冲突退出码 3。产物位于 `/tmp/jig-phase3-compat.dAornU`。
+
+历史与压缩的自动验收从仓库根目录执行。
+
+```sh
+go test ./session -run 'Test(Rewind|Fork|Schema)'
+go test ./workflow -run 'Test(CompressContext|LegacyContext)'
+go test . -run 'Test(Phase2Schema3PausedCheckpointCompressesBeforeResume|CompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions|ReadyCompressionThenAppendKeepsOnlySummaryAndNewMessage)'
+go test ./cmd/jig -run TestCLI
+```
+
+用例核对历史回退与分叉、精确来源、旧检查点直接压缩、摘要进入恢复后的 Agent 上下文，以及动作结果复用。计划与真实模型执行、失败与恢复的复跑入口分别见[模型验收](phase3-model.md)和[失败恢复验收](phase3-recovery.md)。
