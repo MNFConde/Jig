@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "start": "plan",
+  "model": {
+    "model": "jig-local",
+    "base_url": "http://127.0.0.1:18127/v1",
+    "timeout_ms": 120000
+  },
+  "nodes": [
+    {"id": "plan", "kind": "plan", "prompt": "Plan this local acceptance in one sentence. Only source: acceptance-input.txt. Do not modify files."},
+    {"id": "split", "kind": "split", "prompt": "Return exactly two ordered steps: one to inspect the source and one to verify and summarize the result."},
+    {"id": "inspect", "kind": "agent", "prompt": "Use read_file on acceptance-input.txt. Report its exact marker in one sentence. Do not modify files."},
+    {
+      "id": "test",
+      "kind": "command",
+      "prompt": "Check the command output and state whether the acceptance test passed.",
+      "argv": ["sh", "-c", "test -s acceptance-input.txt && printf 'TEST_OK: ' && cat acceptance-input.txt && printf 'MODEL_ACCEPTANCE\n' > acceptance-artifact.txt"],
+      "on_failure": "stop",
+      "timeout_ms": 5000
+    },
+    {"id": "review", "kind": "agent", "prompt": "First call jig_review_specialist with arguments {\"request\":\"Review acceptance-input.txt for one concrete issue\"}. Then report its finding in one sentence."},
+    {"id": "record", "kind": "agent", "prompt": "In one sentence summarize the test and review evidence and confirm acceptance-artifact.txt exists. Do not claim to write files."},
+    {"id": "progress", "kind": "agent", "prompt": "In one sentence report this plan step complete and cite the test marker."},
+    {"id": "step_end", "kind": "step_end"},
+    {"id": "finish", "kind": "finish"}
+  ],
+  "edges": [
+    {"from": "plan", "to": "split", "when": "next"},
+    {"from": "split", "to": "inspect", "when": "next"},
+    {"from": "inspect", "to": "test", "when": "next"},
+    {"from": "test", "to": "review", "when": "next"},
+    {"from": "review", "to": "record", "when": "next"},
+    {"from": "record", "to": "progress", "when": "next"},
+    {"from": "progress", "to": "step_end", "when": "next"},
+    {"from": "step_end", "to": "inspect", "when": "more_steps"},
+    {"from": "step_end", "to": "finish", "when": "done"}
+  ]
+}

@@ -1,0 +1,216 @@
+package modeladapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/cloudwego/eino/components/tool"
+	"jig/workflow"
+)
+
+func TestAgentUsesReadToolAndReviewSpecialist(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("private source content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JIG_TEST_MODEL_KEY", "test-secret")
+	var requests atomic.Int32
+	var authSeen atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer test-secret" {
+			authSeen.Store(true)
+		}
+		var payload struct {
+			Messages []struct {
+				Role string `json:"role"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		step := requests.Add(1)
+		switch step {
+		case 1:
+			writeToolCall(t, w, "jig_review_specialist", `{"request":"Review notes.txt"}`)
+		case 2:
+			writeToolCall(t, w, "read_file", `{"path":"notes.txt"}`)
+		case 3:
+			writeMessage(t, w, "Review found one concern in notes.txt.")
+		case 4:
+			writeMessage(t, w, "Reviewed notes.txt and found one concern.")
+		default:
+			t.Errorf("unexpected model request %d; roles=%v", step, payload.Messages)
+			writeMessage(t, w, "unexpected")
+		}
+	}))
+	defer server.Close()
+
+	var logs strings.Builder
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	agent, err := NewAgent(context.Background(), workflow.ModelConfig{
+		Model: "mock-model", BaseURL: server.URL + "/v1", APIKeyEnv: "JIG_TEST_MODEL_KEY", TimeoutMS: 2000,
+	}, dir)
+	if err != nil {
+		t.Fatalf("agent: %v (requests=%d)", err, requests.Load())
+	}
+	result, err := agent(context.Background(), workflow.AgentInput{
+		NodeID: "review", Kind: workflow.KindAgent, Prompt: "Review the input",
+		Step: 1, StepID: "review-step", StepTitle: "Review", Plan: []workflow.PlanStep{{ID: "review-step", Title: "Review"}},
+	})
+	if err != nil {
+		t.Fatalf("run agent: %v; requests=%d; logs=%s", err, requests.Load(), logs.String())
+	}
+	if result != "Reviewed notes.txt and found one concern." {
+		t.Fatalf("unexpected result %q", result)
+	}
+	if requests.Load() != 4 {
+		t.Fatalf("expected main agent, review specialist and read tool calls; got %d requests", requests.Load())
+	}
+	if !authSeen.Load() {
+		t.Fatal("expected credential to be resolved and sent at runtime")
+	}
+	if strings.Contains(logs.String(), "test-secret") || strings.Contains(logs.String(), "private source content") {
+		t.Fatalf("sensitive value appeared in logs: %s", logs.String())
+	}
+}
+
+func TestSplitRunsOneModelTurn(t *testing.T) {
+	dir := t.TempDir()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writeMessage(t, w, `{"steps":[{"id":"inspect","title":"Inspect inputs"}]}`)
+	}))
+	defer server.Close()
+	agent, err := NewAgent(context.Background(), workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 1000}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := agent(context.Background(), workflow.AgentInput{NodeID: "split", Kind: workflow.KindSplit, Prompt: "Split"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != `{"steps":[{"id":"inspect","title":"Inspect inputs"}]}` || requests.Load() != 1 {
+		t.Fatalf("response=%q requests=%d", got, requests.Load())
+	}
+}
+
+func TestModelTimeoutHasStableError(t *testing.T) {
+	dir := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		writeMessage(t, w, "late")
+	}))
+	defer server.Close()
+	agent, err := NewAgent(context.Background(), workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 10}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent(context.Background(), workflow.AgentInput{NodeID: "phase", Kind: workflow.KindAgent})
+	if !errors.Is(err, ErrModelTimeout) {
+		t.Fatalf("expected ErrModelTimeout, got %v", err)
+	}
+}
+
+func TestSensitiveServerErrorIsSanitized(t *testing.T) {
+	dir := t.TempDir()
+	const secret = "secret-from-transport-body"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, secret)
+	}))
+	defer server.Close()
+	t.Setenv("JIG_TEST_MODEL_KEY", "secret-in-header")
+	var logs strings.Builder
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	agent, err := NewAgent(context.Background(), workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", APIKeyEnv: "JIG_TEST_MODEL_KEY", TimeoutMS: 1000}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent(context.Background(), workflow.AgentInput{NodeID: "phase", Kind: workflow.KindAgent})
+	if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "secret-in-header") {
+		t.Fatalf("transport detail was not sanitized: %v", err)
+	}
+	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), "secret-in-header") {
+		t.Fatalf("sensitive transport value appeared in logs: %s", logs.String())
+	}
+}
+
+func TestForDefinitionWithoutModelUsesFixedAgent(t *testing.T) {
+	agent, err := ForDefinition(context.Background(), nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := agent(context.Background(), workflow.AgentInput{Kind: workflow.KindSplit})
+	if err != nil || got != `{"steps":[{"id":"step-1","title":"Complete requested work"}]}` {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	baseTool, err := readFileTool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := baseTool.(tool.InvokableTool)
+	for _, path := range []string{"../outside.txt", "linked.txt", "pipe"} {
+		started := time.Now()
+		if _, err := reader.InvokableRun(context.Background(), fmt.Sprintf(`{"path":%q}`, path)); err == nil {
+			t.Fatalf("expected %q to be rejected", path)
+		}
+		if time.Since(started) > time.Second {
+			t.Fatalf("read of %q blocked", path)
+		}
+	}
+}
+
+func writeToolCall(t *testing.T, w http.ResponseWriter, name, args string) {
+	t.Helper()
+	writeResponse(t, w, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{
+		map[string]any{"id": fmt.Sprintf("call_%s", name), "type": "function", "function": map[string]string{"name": name, "arguments": args}},
+	}}, "tool_calls")
+}
+
+func writeMessage(t *testing.T, w http.ResponseWriter, content string) {
+	t.Helper()
+	writeResponse(t, w, map[string]any{"role": "assistant", "content": content}, "stop")
+}
+
+func writeResponse(t *testing.T, w http.ResponseWriter, message map[string]any, finish string) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "mock",
+		"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
+	}); err != nil {
+		t.Errorf("encode response: %v", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"jig/modeladapter"
 	"jig/session"
 	"jig/workflow"
 )
@@ -22,17 +23,21 @@ type Service struct {
 var ErrInvalidPlan = errors.New("invalid_plan")
 
 func Open(ctx context.Context, path string) (*Service, error) {
-	return OpenWithAgent(ctx, path, workflow.FixedAgent)
+	return open(ctx, path, nil)
 }
 
 // OpenWithAgent opens the core service with an injected Agent implementation.
 func OpenWithAgent(ctx context.Context, path string, agent workflow.Agent) (*Service, error) {
+	if agent == nil {
+		agent = workflow.FixedAgent
+	}
+	return open(ctx, path, agent)
+}
+
+func open(ctx context.Context, path string, agent workflow.Agent) (*Service, error) {
 	store, err := session.Open(ctx, path)
 	if err != nil {
 		return nil, err
-	}
-	if agent == nil {
-		agent = workflow.FixedAgent
 	}
 	return &Service{store: store, agent: agent}, nil
 }
@@ -144,6 +149,13 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	if err != nil {
 		return state, fmt.Errorf("read pinned workflow: %w", err)
 	}
+	agent := s.agent
+	if agent == nil {
+		agent, err = modeladapter.ForDefinition(ctx, definition.Model, state.WorkDir)
+		if err != nil {
+			return state, fmt.Errorf("configure pinned model adapter: %w", err)
+		}
+	}
 	graph, err := workflow.Compile(ctx, definition)
 	if err != nil {
 		return state, fmt.Errorf("compile pinned workflow: %w", err)
@@ -152,7 +164,7 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	for i, step := range attempt.Plan {
 		acceptedPlan[i] = workflow.PlanStep{ID: step.ID, Title: step.Title}
 	}
-	result, runErr := graph.RunWithPlan(ctx, attempt.Checkpoint, attempt.Messages, s.agent,
+	result, runErr := graph.RunWithPlan(ctx, attempt.Checkpoint, attempt.Messages, agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {
 			return runAction(ctx, attempt, node, step)
 		}, acceptedPlan, attempt.PlanResponse, attempt.PlanContext,

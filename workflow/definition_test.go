@@ -133,6 +133,23 @@ func TestParseValidatesCommandArgumentsAndDefaults(t *testing.T) {
 	}
 }
 
+func TestParseRejectsModelCredentialsInEndpoint(t *testing.T) {
+	definition := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})
+	definition.SchemaVersion = GeneratedPlanSchemaVersion
+	definition.Steps = nil
+	definition.Model = &ModelConfig{Model: "local-model", BaseURL: "http://127.0.0.1:18127/v1", APIKeyEnv: "JIG_MODEL_KEY"}
+	if _, err := Parse(mustJSON(t, definition)); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"file:///tmp/model", "/v1", "https://user:secret@example.com/v1", "https://example.com/v1?key=secret"} {
+		definition.Model.BaseURL = endpoint
+		_, err := Parse(mustJSON(t, definition))
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("model endpoint should be rejected without echoing credentials: %v", err)
+		}
+	}
+}
+
 func TestParseVersionUsesNormalizedContent(t *testing.T) {
 	definition := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."}, Node{ID: "audit", Kind: KindAgent, Prompt: "Audit."})
 	first, err := Parse(mustJSON(t, definition))

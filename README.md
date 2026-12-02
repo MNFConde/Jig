@@ -1,6 +1,6 @@
 # Jig
 
-Jig 通过可配置的工作流组织通用 Agent 的规划、执行、验证和收尾。当前 CLI 使用固定响应 Agent 执行工作流，在本地 SQLite 保存会话和检查点。每次 CLI 调用单独启动并退出。
+Jig 通过可配置的工作流组织通用 Agent 的规划、执行、验证和收尾。CLI 可使用固定响应 Agent 或 OpenAI 兼容模型执行工作流，在本地 SQLite 保存会话和检查点。每次 CLI 调用单独启动并退出。
 
 在 Linux 或 WSL 中使用 `go.mod` 指定的 Go 版本、`.node-version` 指定的 Node.js 版本以及 `web/package.json` 指定的 pnpm 版本。
 
@@ -33,5 +33,16 @@ bin/jig --db "$db" session events --session "$id" --format jsonl
 第一次推进返回 `paused`，第二次返回 `completed`。用 `session status --session ID` 查询状态，用最近返回的 `revision` 提交下一次变更。配置格式、稳定的错误码和事件序号见[首版契约](docs/10-contracts.md)。
 
 `make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/testing/phase0.md)。用 `pnpm --dir web run dev` 启动编辑器开发预览，按 Ctrl+C 停止。
+
+## 跑真实模型验收
+
+启动本地 OpenAI-compatible 模型服务后，先构建 CLI，再用示例从临时数据库和工作目录运行两步计划。每个推进命令都运行在独立 CLI 进程中。脚本检查实际 `read_file`、审查子 Agent 调用、测试输出和沉淀文件。
+
+```sh
+go build -o bin/jig ./cmd/jig
+bash examples/run-model-two-step.sh ./bin/jig
+```
+
+示例默认连接 `http://127.0.0.1:18127/v1` 的 `jig-local`。通过示例配置可以切换到其他 OpenAI 兼容服务。[模型示例](examples/model-two-step.json)、[阶段 3 模型验收](docs/testing/phase3-model.md)
 
 从[文档地图](docs/README.md)进入需求、架构和阶段计划。当前项目步骤见[执行清单](todo.todo)。

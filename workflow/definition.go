@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -30,7 +31,7 @@ const (
 	WhenDone      = "done"
 )
 
-// Definition is the normalized, executable form of one workflow JSON v1 file.
+// Definition is the normalized, executable form of one workflow JSON file.
 // Version is derived from canonical normalized JSON and is never read from JSON.
 type Definition struct {
 	SchemaVersion int          `json:"schema_version"`
@@ -113,15 +114,25 @@ func normalize(definition Definition) (Definition, error) {
 		return Definition{}, errors.New("schema_version 1 must omit model")
 	}
 	if definition.Model != nil {
-		definition.Model.Model = strings.TrimSpace(definition.Model.Model)
-		definition.Model.BaseURL = strings.TrimSpace(definition.Model.BaseURL)
-		definition.Model.APIKeyEnv = strings.TrimSpace(definition.Model.APIKeyEnv)
-		if definition.Model.Model == "" || definition.Model.BaseURL == "" {
-			return Definition{}, errors.New("model.model and model.base_url must be non-empty")
+		model := *definition.Model
+		model.Model = strings.TrimSpace(model.Model)
+		model.BaseURL = strings.TrimSpace(model.BaseURL)
+		model.APIKeyEnv = strings.TrimSpace(model.APIKeyEnv)
+		if model.Model == "" || strings.ContainsRune(model.Model, 0) {
+			return Definition{}, errors.New("model.model must be a non-empty model identifier")
 		}
-		if definition.Model.TimeoutMS < 0 || definition.Model.TimeoutMS > MaximumTimeoutMS {
+		baseURL, err := url.Parse(model.BaseURL)
+		if err != nil || baseURL.Hostname() == "" || (baseURL.Scheme != "http" && baseURL.Scheme != "https") ||
+			baseURL.User != nil || baseURL.ForceQuery || baseURL.RawQuery != "" || baseURL.Fragment != "" {
+			return Definition{}, errors.New("model.base_url must be an absolute HTTP(S) URL without user information, query, or fragment")
+		}
+		if strings.ContainsAny(model.APIKeyEnv, "=\x00") {
+			return Definition{}, errors.New("model.api_key_env must name an environment variable")
+		}
+		if model.TimeoutMS < 0 || model.TimeoutMS > MaximumTimeoutMS {
 			return Definition{}, fmt.Errorf("model.timeout_ms must be between 0 and %d", MaximumTimeoutMS)
 		}
+		definition.Model = &model
 	}
 	if len(definition.Nodes) == 0 {
 		return Definition{}, errors.New("nodes must not be empty")

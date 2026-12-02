@@ -28,6 +28,8 @@ updated: 2026-12-02
 
 `schema_version` 为 `1` 或 `2`，`start` 指定起始节点。v1 的 `steps` 是固定响应 Agent 使用的非空步骤名称数组；v2 不带 `steps`，由拆分 Agent 生成计划。`nodes` 定义节点，`edges` 定义带 `from`、`to` 和 `when` 的连线。版本 ID 由对应 schema 的规范化快照内容计算。v1 的规范化方式和既有版本 ID 保持兼容。相同内容可重复发布并激活同一版本。
 
+v2 可选 `model` 配置，含 `model`、`base_url`、`timeout_ms` 和 `api_key_env`。省略该配置时采用确定性固定 Agent，保留离线验收路径。提供配置时 `model` 与 `base_url` 必填，`timeout_ms` 为零时适配器采用默认超时，`api_key_env` 可省略以允许本机无鉴权服务。快照通过环境变量名引用凭据。v1 必须省略 `model`，以保持既有规范化 hash。[模型适配设计](11-model-adapter.md)
+
 | `nodes[].kind` | 行为 |
 | --- | --- |
 | `plan`、`split` | 使用内联 `prompt` 规划和拆分。起始路径依次经过两类节点各一次。 |
@@ -46,7 +48,7 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 
 非法计划在执行任何步骤 Agent 或外部命令前产生 `invalid_plan` 事件，并与 `failed` 状态在同一事务提交；事件包含实际拆分节点 ID、稳定错误码和校验原因，状态查询从该事件返回诊断。CLI 错误码为 `invalid_plan`。非法计划不会存入已接受计划表，也不会作为已接受计划复用。后续显式重试可以重新拆分；普通继续调用不得隐式重试。
 
-核心服务提供 `OpenWithAgent(ctx, path, workflow.Agent)` 注入入口，Agent 接收包含当前步骤 ID、标题和已接受计划的 `AgentInput`。默认 `Open` 使用固定 Agent。v2 默认适配器确定性生成一个步骤（ID `step-1`，标题 `Complete requested work`）；真正的模型适配由后续阶段注入。
+核心服务提供 `OpenWithAgent(ctx, path, workflow.Agent)` 注入入口，Agent 接收包含当前步骤 ID、标题和已接受计划的 `AgentInput`。`Open` 根据会话绑定快照选择模型适配器。未配置模型时继续用固定 Agent。显式注入的 Agent 覆盖配置适配器。
 
 ## 会话与外部动作
 
