@@ -22,7 +22,10 @@ type Service struct {
 	agent workflow.Agent
 }
 
-var ErrInvalidPlan = errors.New("invalid_plan")
+var (
+	ErrInvalidPlan     = errors.New("invalid_plan")
+	ErrExecutionFailed = errors.New("execution_error")
+)
 
 func Open(ctx context.Context, path string) (*Service, error) {
 	return open(ctx, path, nil)
@@ -125,17 +128,16 @@ func (s *Service) Retry(ctx context.Context, id string, revision int64, key stri
 }
 
 func (s *Service) ReadEvents(ctx context.Context, id string, after int64) (session.Session, []session.Event, error) {
-	if after < 0 {
-		return session.Session{}, nil, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
-	}
-	// Read the status after events so its committed revision is at least as new as
-	// the event list, even when a different process advances during the query.
-	events, err := s.store.Events(ctx, id, after)
-	if err != nil {
-		return session.Session{}, nil, err
-	}
-	state, err := s.store.Status(ctx, id)
+	state, events, _, err := s.ReadEventBatch(ctx, id, after)
 	return state, events, err
+}
+
+// ReadEventBatch returns state and events from the same committed SQLite view.
+func (s *Service) ReadEventBatch(ctx context.Context, id string, after int64) (session.Session, []session.Event, int64, error) {
+	if after < 0 {
+		return session.Session{}, nil, after, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
+	}
+	return s.store.ReadEventBatch(ctx, id, after)
 }
 
 // Advance runs until the next complete plan step or a terminal condition.
@@ -239,7 +241,7 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 					return state, commitErr
 				}
 				committed.Diagnostic = message
-				return committed, runErr
+				return committed, fmt.Errorf("%w: %w", ErrExecutionFailed, runErr)
 			}
 			return state, runErr
 		}
@@ -271,7 +273,7 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 		return state, err
 	}
 	if committed.Status == "failed" {
-		return committed, errors.New(commandFailureMessage(result.Events))
+		return committed, fmt.Errorf("%w: %s", ErrExecutionFailed, commandFailureMessage(result.Events))
 	}
 	return committed, runErr
 }

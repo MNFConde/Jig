@@ -34,6 +34,34 @@ bin/jig --db "$db" session events --session "$id" --format jsonl
 
 `make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/testing/phase0.md)。用 `pnpm --dir web run dev` 启动编辑器开发预览，按 Ctrl+C 停止。
 
+## 启动 HTTP 服务
+
+服务由显式命令启动，默认监听本机 `127.0.0.1:8080`，按 Ctrl+C 停止。用 `--listen` 指定其他监听地址；数据库路径与 CLI 共用。
+
+```sh
+go run ./cmd/jig --db ./state.db serve
+```
+
+在另一个终端发布工作流并创建会话：
+
+```sh
+base=http://127.0.0.1:8080
+curl -sS -X POST "$base/api/v1/workflows/publish" \
+  -H 'Content-Type: application/json' --data-binary @examples/two-step.json
+session=$(curl -sS -X POST "$base/api/v1/sessions" \
+  -H 'Content-Type: application/json' \
+  --data "$(jq -n --arg workdir "$PWD" '{workdir:$workdir}')")
+id=$(printf '%s' "$session" | jq -r .session_id)
+curl -sS "$base/api/v1/sessions/$id"
+curl -sS -X POST "$base/api/v1/sessions/$id/messages" \
+  -H 'Content-Type: application/json' -d '{"revision":0,"text":"Run the example"}'
+curl -sS -X POST "$base/api/v1/sessions/$id/step" \
+  -H 'Content-Type: application/json' -d '{"revision":1}'
+curl -sS "$base/api/v1/sessions/$id/events?after=0"
+```
+
+事件查询返回同一读取视图中的会话状态、事件数组和 `next_cursor`；用该游标调用事件流可续传。完整路由、错误码及 SSE 行为见[首版契约](docs/10-contracts.md#阶段-4-http-服务)，复跑阶段 4 的并发、续传和发布验收见[阶段 4 HTTP 验收](docs/testing/phase4.md)。
+
 ## 跑真实模型验收
 
 启动本地 OpenAI-compatible 模型服务后，先构建 CLI，再用示例从临时数据库和工作目录运行两步计划。每个推进命令都运行在独立 CLI 进程中。脚本检查实际 `read_file`、审查子 Agent 调用、测试输出和沉淀文件。

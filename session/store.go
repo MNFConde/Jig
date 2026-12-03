@@ -350,6 +350,60 @@ func (s *Store) Events(ctx context.Context, id string, after int64) ([]Event, er
 	return events, nil
 }
 
+// ReadEventBatch reads the session state and its events from one SQLite read transaction.
+func (s *Store) ReadEventBatch(ctx context.Context, id string, after int64) (Session, []Event, int64, error) {
+	if err := checkContext(ctx); err != nil {
+		return Session{}, nil, after, err
+	}
+	if s == nil || s.db == nil || !validID(id) || after < 0 {
+		return Session{}, nil, after, invalid("store, valid session ID, and nonnegative cursor are required")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Session{}, nil, after, databaseError("begin event batch read", err)
+	}
+	defer tx.Rollback()
+	state, err := readSessionTx(ctx, tx, id)
+	if err != nil {
+		return Session{}, nil, after, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT seq, session_id, workflow_version, event_type, node_id, step, data
+		FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`, id, after)
+	if err != nil {
+		return Session{}, nil, after, databaseError("query session event batch", err)
+	}
+	events := make([]Event, 0)
+	cursor := after
+	for rows.Next() {
+		var event Event
+		var nodeID sql.NullString
+		var data []byte
+		if err := rows.Scan(&event.Seq, &event.SessionID, &event.WorkflowVersion, &event.Type, &nodeID, &event.Step, &data); err != nil {
+			rows.Close()
+			return Session{}, nil, after, databaseError("read session event batch", err)
+		}
+		if nodeID.Valid {
+			event.NodeID = nodeID.String
+		}
+		if data != nil {
+			event.Data = json.RawMessage(bytes.Clone(data))
+		}
+		events = append(events, event)
+		cursor = event.Seq
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Session{}, nil, after, databaseError("iterate session event batch", err)
+	}
+	if err := rows.Close(); err != nil {
+		return Session{}, nil, after, databaseError("close session event batch", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, nil, after, databaseError("commit event batch read", err)
+	}
+	return state, events, cursor, nil
+}
+
 // Failure returns the latest failure-related events and action journal entries
 // associated with the current checkpoint. It is read-only across processes.
 func (s *Store) Failure(ctx context.Context, id string) (Failure, error) {

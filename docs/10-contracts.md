@@ -2,7 +2,7 @@
 type: spec
 status: active
 summary: "版本化配置、会话恢复、事件与 CLI 的首版契约"
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 首版契约
@@ -13,7 +13,7 @@ updated: 2026-12-02
 | --- | --- | --- |
 | 2 | JSON 配置、快照发布与绑定、固定响应 Agent、命令执行、步骤后暂停、跨进程恢复、CLI 事件游标 | 已交付。[CLI 验收](testing/phase2.md)、[跨进程用例](../cmd/jig/main_test.go)、[动作结果复用用例](../jig_test.go) |
 | 3 | 模型生成计划、工具与子 Agent、失败后的确认或重试、回退、分叉和压缩 | 已交付。[计划与执行验收](testing/phase3-model.md)、[失败与恢复验收](testing/phase3-recovery.md)、[历史与兼容验收](testing/phase3-legacy.md#阶段-38--新版恢复兼容验收) |
-| 4 | HTTP 会话控制、事件续传、常驻服务热更新 | 待实现。 |
+| 4 | HTTP 会话控制、事件续传、常驻服务热更新 | 已交付。[阶段 4 验收](testing/phase4.md) |
 | 5、6 | 交互 TUI、网页编辑与临时服务回收 | 待实现。 |
 
 ## 工作流与发布
@@ -103,9 +103,54 @@ v2 的模型拆分结果是有序的步骤列表，例如 `{"steps":[{"id":"insp
 
 首次推进前的结果示例为 `{"session_id":"…","revision":0,"checkpoint_id":"…","workflow_version":"sha256:…","status":"ready"}`。第一次成功推进后为 `paused`，产生新修订和新检查点。第二次从该检查点推进后为 `completed`。
 
-### 阶段 4 事件续传（待实现）
+### 阶段 4 HTTP 服务
 
-阶段 2 的 CLI 先读事件，再读会话状态。并发推进时，返回的状态可能比本批事件更新。阶段 4 的 HTTP 查询和断线续传以会话内的持久事件序号为游标。每批响应的状态、修订和末尾事件序号对应同一已提交视图。客户端从最后收到的持久序号继续，临时流式片段不推进游标。
+服务仅通过显式启动命令运行，默认绑定 loopback；监听地址可配置，非 loopback 暴露不属于首版承诺。HTTP 层是 `jig.Service` 的适配器，不复制工作流规则或绕过核心。所有 JSON 请求和响应使用 UTF-8，路由前缀为 `/api/v1`。浏览器请求必须通过同源校验：`Host` 只能是 `localhost` 或 loopback IP；带 `Origin` 时，其 scheme 与 Host 必须和请求一致。无 `Origin` 的非浏览器本地调用允许通过，但仍校验 loopback Host。带请求体的 API 必须使用 `Content-Type: application/json`（可带 UTF-8 charset）。未知路由返回标准 `not_found` 错误；不支持的方法返回 `invalid_request`。请求体必须是单个合法 JSON 对象，拒绝未知字段、尾随 JSON、超过配置上限的请求体；请求上下文取消时停止等待和执行。
+
+资源路由映射到既有核心用例：
+
+| 方法与路径 | 行为与输入 |
+| --- | --- |
+| `GET /healthz` | 返回服务存活状态，不访问会话。 |
+| `POST /api/v1/workflows/validate` | 请求体为工作流定义，返回 `workflow_version` 和 `validated`。 |
+| `POST /api/v1/workflows/publish` | 请求体为工作流定义；校验、构图并原子保存及激活，返回 `published`。 |
+| `POST /api/v1/sessions` | `{ "workdir": "..." }`，创建绑定当前活跃版本的会话。 |
+| `GET /api/v1/sessions/{id}` | 返回持久会话状态。 |
+| `POST /api/v1/sessions/{id}/messages` | `{ "revision": N, "text": "..." }`，追加消息。 |
+| `POST /api/v1/sessions/{id}/step` | `{ "revision": N }`，推进至步骤边界或终态。 |
+| `POST /api/v1/sessions/{id}/confirm` | `{ "revision": N, "action": "...", "result": { ... } }`，确认未知外部动作结果。 |
+| `POST /api/v1/sessions/{id}/retry` | `{ "revision": N, "action": "..." }`，显式授权重试；纯模型失败可省略 action。 |
+| `GET /api/v1/sessions/{id}/failure` | 返回失败事件、动作结果状态及可执行恢复操作。 |
+| `GET /api/v1/sessions/{id}/events?after=N` | 返回 `seq > N` 的持久事件批次及同一读取视图的状态。 |
+| `GET /api/v1/sessions/{id}/events/stream?after=N` | SSE 事件续传；支持 `Last-Event-ID`。 |
+
+变更会话的请求必须携带当前 `revision`。推进、消息追加、确认和重试复用现有核心的修订检查、会话锁及数据库事务；同一修订最多一个请求成功。成功响应包含会话标识、修订、检查点、工作流版本和状态。执行产生的业务失败即使返回错误 HTTP 状态，也应带已提交的会话状态和诊断，客户端可据此查询续接。
+
+所有错误使用统一 JSON：`{"error":{"code":"...","message":"..."},"session":{...}}`；无已提交会话时省略 `session`。错误映射如下：
+
+| 核心结果 | HTTP | `error.code` | 说明 |
+| --- | ---: | --- | --- |
+| 请求格式、字段、参数或工作目录无效 (`invalid_request`) | 400 | `invalid_request` | 请求可修正后重发。 |
+| 会话或资源不存在 (`not_found`) | 404 | `not_found` | 不泄露其他资源信息。 |
+| 修订冲突或推进所有权冲突 (`conflict`) | 409 | `conflict` | 重新读取状态后由调用方决定是否重试。 |
+| 未知外部动作待确认 (`pending_confirmation`) | 409 | `pending_confirmation` | 不自动重跑动作；须确认或显式授权重试。 |
+| 非法模型计划 (`invalid_plan`) | 422 | `invalid_plan` | 失败状态及诊断已提交，可显式重试。 |
+| 已提交的工作流失败 (`execution_error`) | 422 | `execution_error` | 包含已提交状态和诊断。 |
+| 存储、内部或未分类错误 | 500 | `internal_error` | 消息不得包含凭证；请求可安全重试性未知。 |
+
+服务不得将内部错误伪装为成功。HTTP 响应头 `Content-Type` 对 JSON 为 `application/json`，SSE 为 `text/event-stream`；错误消息供人阅读，稳定分支逻辑只依赖 `code`。
+
+### 阶段 4 事件游标与一致读取
+
+游标是会话内持久事件 `seq`，从 0 开始且每会话单调递增；`after` 和 SSE `id` 均为独占游标，即只返回 `seq > cursor`。HTTP 事件批次必须从 SQLite 的同一个只读事务读取状态与事件，并返回 `session`、`events`、`next_cursor`。`next_cursor` 是批次末事件序号；空批次时等于输入游标。响应中的状态 revision、状态和 `next_cursor` 必须描述同一已提交视图。`Service.ReadEventBatch` 提供该原子快照读取能力，不能先后独立读取事件和状态。
+
+SSE 首次游标取 `Last-Event-ID`（存在时优先）否则取 `after`，无游标按 0 处理。每个持久事件用其 `seq` 作为 SSE `id`，事件数据携带完整持久事件；服务按序发送，客户端断线后以最后收到的 `id` 重连，不漏掉或重复应用游标之前的事件。服务可用通知减少延迟，但必须周期性重读持久事件，不能依赖易丢失的内存通知。心跳使用 SSE comment，不带 id；连接建立、心跳或临时输出均不得推进游标。首版只流持久事件，不承诺模型 token 临时片段。慢客户端断开后可用同一游标恢复；服务关闭和请求取消应结束流，不更改会话。
+
+### 阶段 4 配置热更新与恢复
+
+服务进程内发布沿用 `PublishWorkflow`：先完整解析、校验并构图，之后在存储事务中保存不可变版本并切换活跃版本。成功响应的版本 ID 即新活跃版本；失败不得改变此前活跃版本，也不得留下可见的半发布快照。相同定义重复发布幂等地激活同版本。发布与创建会话并发时，数据库提交顺序确定其绑定版本：会话绑定创建事务读取到的活跃版本，之后恢复始终加载该版本快照；已存在会话不因发布改变。
+
+进程启动时打开共享 SQLite 存储；发布失败、请求取消或进程崩溃不会使配置处于半切换状态。进程重启后以数据库中最后一次成功激活版本为准。HTTP 推进与独立 CLI 并发访问同一数据库时仍由核心会话锁及修订/所有权检查仲裁，仅一方能提交推进；冲突方不得执行外部动作。客户端收到断线或 500 时先读取状态和事件游标，再判断是否重发：不得盲目重发带副作用操作；事件使用游标续传，推进使用新的状态 revision 和用户决策。
 
 ## 编辑器生命周期
 

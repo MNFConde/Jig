@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"jig"
 	"jig/session"
+	"jig/web"
 )
 
 func main() {
@@ -91,7 +94,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			return err
 		}
 	}
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap))
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap))
 	cmd, err := root.ExecuteContextC(ctx)
 	if !called && err == nil {
 		return 0
@@ -115,6 +118,43 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return code
+}
+
+func serveCommand(open openService, wrap bindAction) *cobra.Command {
+	var address string
+	cmd := &cobra.Command{Use: "serve", Short: "Run the HTTP API server", Args: cobra.NoArgs}
+	cmd.Flags().StringVar(&address, "listen", "127.0.0.1:8080", "HTTP listen address")
+	wrap(cmd, func(ctx context.Context, _ []string) (response, error) {
+		if strings.TrimSpace(address) == "" {
+			return response{}, fmt.Errorf("%w: listen address is required", session.ErrInvalid)
+		}
+		svc, err := open(ctx)
+		if err != nil {
+			return response{}, err
+		}
+		defer svc.Close()
+		server := &http.Server{Addr: address, Handler: web.New(svc), ReadHeaderTimeout: 5 * time.Second}
+		closed := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = server.Shutdown(shutdownCtx)
+			case <-closed:
+			}
+		}()
+		err = server.ListenAndServe()
+		close(closed)
+		if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
+			return response{Status: "stopped"}, nil
+		}
+		if err != nil {
+			return response{}, err
+		}
+		return response{Status: "stopped"}, nil
+	})
+	return cmd
 }
 
 func classifyError(err error) (int, string) {
