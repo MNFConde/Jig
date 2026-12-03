@@ -37,7 +37,7 @@ jobs:
         run: |
           go vet . ./cmd/jig ./modeladapter ./session ./workflow ./tui ./web
           go test -count=1 ./modeladapter ./session ./workflow ./tui ./web
-          go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity)' .
+          go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity|TestResumeReusesDurableCommandResult)' .
           go test -count=1 -run '^TestRemoteTUIForwardsWorkdirToServer$' ./cmd/jig
       - name: Run full existing Linux Go checks
         if: runner.os == 'Linux'

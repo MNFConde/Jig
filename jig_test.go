@@ -24,6 +24,7 @@ import (
 
 func TestResumeReusesDurableCommandResult(t *testing.T) {
 	ctx := t.Context()
+	t.Setenv("JIG_COMMAND_HELPER", "append")
 	workDir := t.TempDir()
 	db := filepath.Join(workDir, "state.db")
 	service, err := Open(ctx, db)
@@ -32,6 +33,24 @@ func TestResumeReusesDurableCommandResult(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = service.Close() })
 	input, err := os.ReadFile("examples/two-step.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var definition workflow.Definition
+	if err := json.Unmarshal(input, &definition); err != nil {
+		t.Fatal(err)
+	}
+	foundCommand := false
+	for i := range definition.Nodes {
+		if definition.Nodes[i].Kind == workflow.KindCommand {
+			definition.Nodes[i].Argv = commandHelperNode(5000).Argv
+			foundCommand = true
+		}
+	}
+	if !foundCommand {
+		t.Fatal("example workflow has no command node")
+	}
+	input, err = json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,6 +858,18 @@ func TestCommandProcessHelper(t *testing.T) {
 	case "large":
 		fmt.Fprint(os.Stdout, strings.Repeat("x", commandOutputLimit+1))
 		fmt.Fprint(os.Stderr, strings.Repeat("y", commandOutputLimit+1))
+		os.Exit(0)
+	case "append":
+		f, err := os.OpenFile("checks.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(90)
+		}
+		_, writeErr := fmt.Fprintln(f, "verified")
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(90)
+		}
 		os.Exit(0)
 	case "child":
 		child := exec.Command(os.Args[0], "-test.run=TestCommandProcessHelper")
