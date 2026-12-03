@@ -46,7 +46,44 @@ updated: 2026-12-04
 - 沿用前置的原生 GitHub Actions 矩阵跑发布包验收。TUI 复用[阶段 5 验收场景](phase5.md)，在 Linux 和 macOS 接入 Unix PTY、在 Windows 接入 ConPTY，验证输入、显示、窗口大小变化、流式输出、会话切换和失败恢复。另实测 Windows/macOS TUI 连接 Linux 后端创建会话，核对工作目录按服务端解释。
 - 核查测试用例和自动化验收框架，三平台原生自动化验收全部通过后完成阶段 7。记录真实终端显示、中文输入和快捷键等自动化盲区，供首版后的人工抽查复用。见[决策 D-02](../decisions.md#d-02-首版自动化验收与人工抽查延期)。
 
+### 候选交付组合
+
+以下为拟验收组合，不代表已通过，也不外推到更早版本或其他架构。系统版本列示当前原生 runner 的实测版本；运行发布包验收后才可作为经过验证的支持范围。候选包供验收使用，不自动创建正式版本或标签。格式选择见[决策 D-04](../decisions.md#d-04-首版候选发布包与自动验收)。
+
+| 系统及拟验证版本 | CPU | 包格式与内容 | 默认数据库 |
+| --- | --- | --- | --- |
+| Ubuntu 26.04.1 LTS | x86-64 | `jig-linux-amd64.tar.gz`：`jig` 和 `web/dist/` | `$XDG_DATA_HOME/jig/state.db`，未设置时为 `$HOME/.local/share/jig/state.db` |
+| Windows Server 2025 `10.0.26100` | x86-64 | `jig-windows-amd64.zip`：`jig.exe` | `%XDG_DATA_HOME%\\jig\\state.db`，未设置时为 `%USERPROFILE%\\.local\\share\\jig\\state.db` |
+| macOS 26.7.2 | arm64 | `jig-darwin-arm64.tar.gz`：`jig` | `$XDG_DATA_HOME/jig/state.db`，未设置时为 `$HOME/.local/share/jig/state.db` |
+
+所有组合可用 `--db PATH` 指定数据库。将归档解压到独立程序目录；升级时用新归档替换程序和相邻资源，保留程序目录外的数据库及会话工作目录。Linux 编辑器必须与归档内的 `web/dist/` 保持相对位置；Windows 和 macOS 包的首版范围是 CLI/TUI。自动验收用已通过前置矩阵的 `96ce118` 原生构建建立暂停会话，再用候选归档实际替换安装目录并以原数据库继续。当前版本号仍为开发版，此检查按提交和二进制来源区分先后版本。Linux 另由阶段 2 程序建立更早的暂停会话，并用解压后的候选程序恢复。
+
+Windows 原生 PowerShell 上手示例（`workflow.json` 是用户准备的工作流）：
+
+```powershell
+$install = Join-Path $env:LOCALAPPDATA 'Jig'
+New-Item -ItemType Directory -Force $install | Out-Null
+Expand-Archive .\jig-windows-amd64.zip -DestinationPath $install -Force
+$db = Join-Path $env:LOCALAPPDATA 'JigData\state.db'
+& "$install\jig.exe" --version
+& "$install\jig.exe" --db $db workflow publish .\workflow.json
+$session = & "$install\jig.exe" --db $db session create --workdir (Get-Location).Path | ConvertFrom-Json
+& "$install\jig.exe" --db $db session step --session $session.session_id --revision 0
+```
+
+远程路径的跨平台验收必须由 Windows 和 macOS 的实际 TUI 连接真实 Linux Jig 服务并创建新会话，以 Linux 数据库和路径核对服务端工作目录；同系统模拟 HTTP 或静态检查请求不足以证明这一点。自动终端测试必须作用于解压安装的程序，使用 Unix PTY 或 Windows ConPTY，并记录窗口变化、会话操作、流式片段、失败与恢复和断线续接的实际范围。测试中的本地模型服务用于可控流式及故障注入，不代替 Jig 后端。
+
 # 阶段 7 验收证据（Linux）
+
+## 2026-12-04 前置通过后复核
+
+在提交 `2d7016a`（产品代码与已通过原生矩阵的 `96ce118` 相同）、Debian 13 Linux 原生临时文件系统及 Go 1.27.4 下重跑 `bash examples/run-phase3-legacy-compat.sh`，旧阶段 2 会话绑定原版本并恢复，命令副作用恰好两次，旧 revision 被拒绝。原始产物为 `/tmp/jig-phase3-compat.NGVUxx`。该检查仍是源码构建，不代替候选发布包升级验收。
+
+按阶段 2 相同的 5 次预热、40 次串行独立进程、固定 `/usr/bin/true` 条件复测：`--version` p50 4.0234 ms、p95 5.1575 ms，单步 p50 15.2728 ms、p95 16.541 ms，分别低于 20 ms 和 50 ms 的 p95 预算。空闲 HTTP 服务启动后 5 秒和 35 秒的 RSS 均为 26508 KiB、VSZ 1728676 KiB、7 线程、10 个文件描述符；区间 CPU tick 增量为 0，SIGTERM 返回 `stopped`。原始输出保存在 `/tmp/jig-stage7-recheck.xNqAqU`。服务资源仍是单台 Linux 主机的单次短时样本。
+
+在 Linux amd64 原生临时文件系统，从 `2d7016a` 的产品源码和新增的候选打包/验收脚本构建 `jig-linux-amd64.tar.gz`，将归档解压到源码树外并运行包验收；工作目录、数据库与安装目录均为临时目录。通过项目实际 `make package` 构建，pnpm 11.25.0 使用本地冻结依赖存储，Go 1.27.4 构建时设 `GOFLAGS=-buildvcs=false` 以避免沙箱临时目录的 VCS 占位。编辑器资源缺失报错、恢复后的 loopback 首页和静态资源、跨进程推进、同修订并发、未知命令结果的显式重试、数据库路径及程序替换后恢复均通过；先前程序输入为 `2d7016a` 的独立本机构建（其产品代码与 `96ce118` 相同），先前会话与原版本绑定，命令副作用共两次。此本机结果不代替 Actions 三平台实际候选包、阶段 2 会话由候选包恢复或跨系统终端验收。
+
+真实 Linux PTY 的自动化脚本已本地复跑：安装程序入口、本地输入、模型流、会话切换、窗口缩小后恢复、暂停继续、HTTP 临时帧断线续接，以及模型故障后的查询、显式重试与再次推进均通过；使用受控本地模型服务，不代表外部模型供应商验收。Windows ConPTY 和 macOS PTY 均等待原生 runner。
 
 日期：2026-12-03（Asia/Tokyo）
 

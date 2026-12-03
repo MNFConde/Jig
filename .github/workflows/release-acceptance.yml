@@ -1,0 +1,87 @@
+name: Native release acceptance
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Candidate package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: amd64
+            archive: jig-linux-amd64.tar.gz
+            executable: jig
+          - os: windows-latest
+            platform: windows
+            arch: amd64
+            archive: jig-windows-amd64.zip
+            executable: jig.exe
+          - os: macos-latest
+            platform: macos
+            arch: arm64
+            archive: jig-darwin-arm64.tar.gz
+            executable: jig
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v6
+        if: runner.os == 'Linux'
+        with:
+          node-version-file: .node-version
+      - name: Prepare Linux editor build tools
+        if: runner.os == 'Linux'
+        run: corepack enable
+      - name: Print actual runner and tools
+        run: |
+          python -c 'import platform; print(platform.platform(), platform.machine(), platform.python_version())'
+          go version
+      - name: Build candidate archive
+        env:
+          PNPM: corepack pnpm@11.25.0
+        run: python tools/release/package.py --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}' --output dist
+      - name: Build the previous native version
+        run: |
+          mkdir -p baseline-src baseline-bin
+          git archive 96ce118cd4011501d764b0b3b62f2e14197307da | tar -x -C baseline-src
+          (cd baseline-src && GOFLAGS=-buildvcs=false go build -o '../baseline-bin/${{ matrix.executable }}' ./cmd/jig)
+      - name: Install and exercise candidate CLI
+        run: python tools/release/accept.py --archive 'dist/${{ matrix.archive }}' --previous-binary 'baseline-bin/${{ matrix.executable }}' --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
+      - name: Extract the actual candidate for terminal tests
+        run: python -c "import shutil; shutil.unpack_archive('dist/${{ matrix.archive }}', 'candidate-install')"
+      - name: Exercise the installed TUI in a native terminal
+        run: |
+          python -m unittest examples/test_phase5_vt.py
+          python examples/phase5-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
+      - name: Recover a phase 2 session with the installed Linux package
+        if: runner.os == 'Linux'
+        run: |
+          JIG_CANDIDATE_BINARY="$PWD/candidate-install/jig" bash examples/run-phase3-legacy-compat.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: candidate-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error

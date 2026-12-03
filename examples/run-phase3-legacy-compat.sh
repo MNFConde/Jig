@@ -24,26 +24,33 @@ actual_version=$(jq -er .workflow_version "$root/legacy-paused.json")
 [[ $(jq -er .status "$root/legacy-paused.json") == paused ]] || { echo 'stage 2 session did not pause' >&2; exit 1; }
 [[ $(wc -l < "$root/workdir/checks.log") -eq 1 ]] || { echo 'stage 2 action count was not one' >&2; exit 1; }
 
-# Build the current source as a distinct process binary, then change the DB's active version.
-(cd "$repo" && go build -o "$root/jig-current" ./cmd/jig)
+# When supplied, exercise the extracted candidate package; otherwise build the
+# current source. Both cases use a distinct process from the stage 2 program.
+if [[ -n ${JIG_CANDIDATE_BINARY:-} ]]; then
+  current=$(cd "$(dirname "$JIG_CANDIDATE_BINARY")" && pwd)/$(basename "$JIG_CANDIDATE_BINARY")
+  [[ -x "$current" ]] || { echo "candidate binary is not executable: $current" >&2; exit 1; }
+else
+  current="$root/jig-current"
+  (cd "$repo" && go build -o "$current" ./cmd/jig)
+fi
 jq '.steps = ["Unrelated active workflow"]' "$repo/examples/two-step.json" > "$root/other-workflow.json"
-"$root/jig-current" --db "$db" workflow publish "$root/other-workflow.json" > "$root/other-publish.json"
+"$current" --db "$db" workflow publish "$root/other-workflow.json" > "$root/other-publish.json"
 other_version=$(jq -er .workflow_version "$root/other-publish.json")
 [[ "$other_version" != "$expected_version" ]] || { echo 'published workflow did not change the active version' >&2; exit 1; }
 
 # A fresh CLI process must retain the legacy session's binding and execute its second step.
-"$root/jig-current" --db "$db" session status --session "$session_id" > "$root/status-before.json"
+"$current" --db "$db" session status --session "$session_id" > "$root/status-before.json"
 jq -e --arg version "$expected_version" '.status == "paused" and .revision == 2 and .workflow_version == $version' "$root/status-before.json" > /dev/null
-"$root/jig-current" --db "$db" session resume --session "$session_id" --revision 2 > "$root/resumed.json"
+"$current" --db "$db" session resume --session "$session_id" --revision 2 > "$root/resumed.json"
 jq -e --arg version "$expected_version" '.status == "completed" and .revision == 3 and .workflow_version == $version' "$root/resumed.json" > /dev/null
 
-"$root/jig-current" --db "$db" session events --session "$session_id" --format jsonl > "$root/events.jsonl"
+"$current" --db "$db" session events --session "$session_id" --format jsonl > "$root/events.jsonl"
 [[ $(jq -s '[.[] | select(.type == "command")] | length' "$root/events.jsonl") -eq 2 ]] || { echo 'expected exactly two persisted command actions' >&2; exit 1; }
 jq -se 'any(.[]; .type == "command" and .step == 2 and .data.step_title == "Second change")' "$root/events.jsonl" > /dev/null
 [[ $(wc -l < "$root/workdir/checks.log") -eq 2 ]] || { echo 'expected exactly two command side effects' >&2; exit 1; }
 
 set +e
-"$root/jig-current" --db "$db" session resume --session "$session_id" --revision 2 > "$root/stale-revision.json" 2> "$root/stale-revision.err"
+"$current" --db "$db" session resume --session "$session_id" --revision 2 > "$root/stale-revision.json" 2> "$root/stale-revision.err"
 stale_exit=$?
 set -e
 [[ $stale_exit -eq 3 ]] || { echo "stale revision exit=$stale_exit, expected 3" >&2; exit 1; }
