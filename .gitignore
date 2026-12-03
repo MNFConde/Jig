@@ -8,6 +8,7 @@
 !/.env.example
 
 # Local working files
+/tmp/
 /.agents/skills/
 /.codex/skills/
 /.cairn/
