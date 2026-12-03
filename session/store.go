@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	sqlite "modernc.org/sqlite"
 )
@@ -117,7 +118,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	store := &Store{db: db, locksDir: locksDir}
-	if err := db.PingContext(ctx); err != nil {
+	if err := pingDatabase(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping SQLite session store: %w", err)
 	}
@@ -126,6 +127,40 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	return store, nil
+}
+
+// pingDatabase retries only transient SQLite lock contention during connection
+// setup. The driver applies journal_mode=WAL as the connection is opened, so
+// concurrent Open calls may briefly contend before Ping can run its SELECT.
+func pingDatabase(ctx context.Context, db *sql.DB) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := db.PingContext(ctx)
+		if err == nil || !isSQLiteBusy(err) {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(25*time.Millisecond, remaining)):
+			if !time.Now().Before(deadline) {
+				return err
+			}
+		}
+	}
+}
+
+func isSQLiteBusy(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	code := sqliteErr.Code() & 0xff
+	return code == 5 || code == 6
 }
 
 // Close closes the underlying database connection pool.
@@ -848,8 +883,7 @@ func invalid(message string) error {
 }
 
 func databaseError(operation string, err error) error {
-	var sqliteErr *sqlite.Error
-	if errors.As(err, &sqliteErr) && (sqliteErr.Code()&0xff == 5 || sqliteErr.Code()&0xff == 6) {
+	if isSQLiteBusy(err) {
 		return fmt.Errorf("%s: %w", operation, ErrConflict)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
