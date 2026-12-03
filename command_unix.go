@@ -22,14 +22,6 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 	return executeUnixCommand(ctx, workDir, node, commandLeaderExited, killCommandGroup)
 }
 
-func killCommandGroup(pid int) error {
-	err := syscall.Kill(-pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	return err
-}
-
 // executeUnixCommand is the sole waiter and group signaler for its command.
 // It observes the leader without reaping it, so its PID cannot be reused as
 // another process group while Jig sends the final cleanup signal.
@@ -96,6 +88,14 @@ func executeUnixCommand(ctx context.Context, workDir string, node workflow.Node,
 	}
 	err := cmd.Wait()
 	result := workflow.CommandResult{Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
+	if cmd.ProcessState == nil {
+		uncertain := errors.New("wait for command leader: process state unavailable")
+		if err != nil {
+			uncertain = fmt.Errorf("wait for command leader: %w", err)
+		}
+		result.ExitCode, result.Error = -1, uncertain.Error()
+		return result, uncertain
+	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		result.StdoutTruncated, result.StderrTruncated = true, true
 	}
