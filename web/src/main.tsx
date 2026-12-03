@@ -73,7 +73,13 @@ function parseDraft(raw: string): { value: WorkflowDraft | null; error: string }
     if (!Array.isArray(value.edges)) return { value: null, error: 'edges 必须是数组。' };
     for (const [index, item] of value.nodes.entries()) {
       const node = asObject(item);
-      if (!node || typeof node.id !== 'string' || node.id === '' || typeof node.kind !== 'string') return { value: null, error: `nodes[${index}] 需要字符串 id 和 kind 才能显示在流程图中。` };
+      if (!node || typeof node.id !== 'string' || node.id === '' || typeof node.kind !== 'string') return { value: null, error: `nodes[${index}] 需要非空字符串 id 和字符串 kind 才能显示在流程图中。` };
+    }
+    const nodeIDs = new Set<string>();
+    for (const [index, item] of value.nodes.entries()) {
+      const node = item as Record<string, unknown>;
+      if (nodeIDs.has(String(node.id))) return { value: null, error: `nodes[${index}].id 重复；请在 JSON 源视图中修正后再编辑图。` };
+      nodeIDs.add(String(node.id));
     }
     for (const [index, item] of value.edges.entries()) {
       if (!asObject(item)) return { value: null, error: `edges[${index}] 必须是对象。` };
@@ -85,13 +91,13 @@ function parseDraft(raw: string): { value: WorkflowDraft | null; error: string }
 }
 
 function nodeLabel(node: WorkflowNode): string {
-  return `${node.id} · ${node.kind}`;
+  return `${node.id || '（未命名）'} · ${node.kind}`;
 }
 
 function toCanvasNodes(definition: WorkflowDraft | null): CanvasNode[] {
   if (!definition) return [];
   return definition.nodes.map((item, index) => ({
-    id: String(item.id ?? `node-${index + 1}`),
+    id: String(item.id),
     position: { x: 80 + (index % 3) * 250, y: 80 + Math.floor(index / 3) * 150 },
     data: {
       label: nodeLabel(item),
@@ -131,11 +137,11 @@ function App() {
   const [raw, setRaw] = useState(starter);
   const [mode, setMode] = useState<Mode>('graph');
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [nodeIDDraft, setNodeIDDraft] = useState('');
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState('');
   const [validation, setValidation] = useState('');
   const [validatedRaw, setValidatedRaw] = useState<string | null>(null);
-  const [argvText, setArgvText] = useState('');
   const [busy, setBusy] = useState(false);
   const [leaseState, setLeaseState] = useState('正在登记编辑页…');
   const leaseId = useRef<string | null>(null);
@@ -156,6 +162,10 @@ function App() {
     setValidation('');
     setValidatedRaw(null);
   }, [raw]);
+
+  useEffect(() => {
+    setNodeIDDraft(selectedWorkflowNode?.id ?? '');
+  }, [selectedNode, selectedWorkflowNode?.id]);
 
   useEffect(() => {
     if (!definition) return;
@@ -238,8 +248,32 @@ function App() {
     }));
   }, [replaceDraft]);
 
+  const commitNodeID = (id: string, next: string) => {
+    const current = definition?.nodes.find((node) => node.id === id);
+    if (!current || current.id === next) return;
+    const previous = current.id;
+    if (next === '') {
+      setDiagnostic('节点 ID 不能为空，原 ID 已保留。');
+      setNodeIDDraft(previous);
+      return;
+    }
+    if (definition?.nodes.some((node) => node.id === next)) {
+      setDiagnostic(`节点 ID ${next} 已存在，原 ID ${previous} 已保留。`);
+      setNodeIDDraft(previous);
+      return;
+    }
+    replaceDraft((draft) => ({
+      ...draft,
+      start: draft.start === previous ? next : draft.start,
+      nodes: draft.nodes.map((node) => node.id === previous ? { ...node, id: next } : node),
+      edges: draft.edges.map((edge) => ({ ...edge, from: edge.from === previous ? next : edge.from, to: edge.to === previous ? next : edge.to })),
+    }));
+    setSelectedNode(next);
+    setNodeIDDraft(next);
+  };
+
   const updateNode = (key: string, value: unknown) => {
-    if (!selectedNode) return;
+    if (selectedNode === null) return;
     replaceDraft((draft) => ({
       ...draft,
       nodes: draft.nodes.map((node) => node.id === selectedNode ? { ...node, [key]: value } : node),
@@ -260,18 +294,17 @@ function App() {
     const node: WorkflowNode = { id: `agent-${number}`, kind: 'agent', prompt: 'Describe this stage.' };
     replaceDraft((draft) => ({ ...draft, nodes: [...draft.nodes, node] }));
     setSelectedNode(node.id);
+    setNodeIDDraft(node.id);
     setSelectedEdge(null);
   };
   const removeSelected = () => {
     if (!definition) return;
-    if (selectedWorkflowNode) {
+    if (selectedWorkflowNode && selectedNode !== null) {
       replaceDraft((draft) => ({
         ...draft,
         nodes: draft.nodes.filter((node) => node.id !== selectedNode),
         edges: draft.edges.filter((edge) => edge.from !== selectedNode && edge.to !== selectedNode),
       }));
-      setNodes((current) => current.filter((node) => node.id !== selectedNode));
-      setEdges((current) => current.filter((edge) => edge.source !== selectedNode && edge.target !== selectedNode));
       setSelectedNode(null);
     } else if (selectedWorkflowEdge) {
       const index = Number(selectedEdge?.replace('edge-', ''));
@@ -323,8 +356,12 @@ function App() {
         <div><div className="eyebrow">JIG WORKFLOW STUDIO</div><h1>工作流编辑器</h1></div>
         <div className="actions">
           <span className={`lease-state ${leaseId.current ? 'connected' : ''}`}>{leaseState}</span>
-          <button className="secondary" disabled={busy || !parsed.value} onClick={() => void check(false)}>校验</button>
-          <button className="primary" disabled={busy || !parsed.value || validatedRaw !== raw} onClick={() => void check(true)}>发布工作流</button>
+          <button className="secondary" disabled={busy || !parsed.value} onMouseDown={() => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          }} onClick={() => void check(false)}>校验</button>
+          <button className="primary" disabled={busy || !parsed.value || validatedRaw !== raw} onMouseDown={() => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          }} onClick={() => void check(true)}>发布工作流</button>
         </div>
       </header>
 
@@ -354,16 +391,16 @@ function App() {
                   onEdgesChange={onEdgesChange}
                   onConnect={onConnect}
                   onReconnect={onReconnect}
-                  onNodeClick={(_, node) => { setSelectedNode(node.id); setSelectedEdge(null); }}
+                  onNodeClick={(_, node) => { setSelectedNode(node.id); setNodeIDDraft(node.id); setSelectedEdge(null); }}
                   onEdgeClick={(_, edge) => { setSelectedEdge(edge.id); setSelectedNode(null); }}
                   onPaneClick={() => { setSelectedEdge(null); setSelectedNode(null); }}
                   onDelete={({ nodes: removedNodes, edges: removedEdges }) => {
-                    const nodeIds = new Set(removedNodes.map((node) => node.id));
-                    const edgeIds = new Set(removedEdges.map((edge) => edge.id));
+                    const removedNodeIDs = new Set(removedNodes.map((node) => node.id));
+                    const edgeIds = new Set(removedEdges.map((edge) => Number(edge.id.replace('edge-', ''))));
                     replaceDraft((draft) => ({
                       ...draft,
-                      nodes: draft.nodes.filter((node) => !nodeIds.has(node.id)),
-                  edges: draft.edges.filter((edge, index) => !nodeIds.has(edge.from) && !nodeIds.has(edge.to) && !edgeIds.has(`edge-${index}`)),
+                      nodes: draft.nodes.filter((node) => !removedNodeIDs.has(node.id)),
+                      edges: draft.edges.filter((edge, index) => !removedNodeIDs.has(edge.from) && !removedNodeIDs.has(edge.to) && !edgeIds.has(index)),
                     }));
                   }}
                   deleteKeyCode={['Backspace', 'Delete']}
@@ -421,16 +458,13 @@ function App() {
           <div className="selection-panel">
             <h2>{selectedWorkflowNode ? '节点属性' : selectedWorkflowEdge ? '连线属性' : '选择图中项目'}</h2>
             {selectedWorkflowNode && <>
-              <label>节点 ID<input value={selectedWorkflowNode.id} onChange={(event) => {
-                const previous = selectedWorkflowNode.id;
-                const next = event.target.value;
-                replaceDraft((draft) => ({
-                  ...draft,
-                  start: draft.start === previous ? next : draft.start,
-                  nodes: draft.nodes.map((node) => node.id === selectedNode ? { ...node, id: next } : node),
-                  edges: draft.edges.map((edge) => ({ ...edge, from: edge.from === previous ? next : edge.from, to: edge.to === previous ? next : edge.to })),
-                }));
-                setSelectedNode(next);
+              <label>节点 ID（失焦或按 Enter 提交）<input aria-label="节点 ID" value={nodeIDDraft} onChange={(event) => setNodeIDDraft(event.target.value)} onBlur={(event) => {
+                if (selectedNode !== null) commitNodeID(selectedNode, event.currentTarget.value);
+              }} onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                }
               }} /></label>
               <label>类型<select value={selectedWorkflowNode.kind} onChange={(event) => updateNode('kind', event.target.value)}>
                 {!kinds.includes(selectedWorkflowNode.kind) && <option value={selectedWorkflowNode.kind}>{selectedWorkflowNode.kind} · 未知类型</option>}

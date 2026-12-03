@@ -86,6 +86,49 @@ await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
 starter = await page.getByLabel('工作流 JSON 源码').inputValue();
 await page.getByRole('button', { name: '流程图' }).click();
 result.initialNodes = await page.locator('.react-flow__node').count();
+await page.locator('.react-flow__node[data-id="plan"]').click();
+const planIDInput = page.getByLabel('节点 ID');
+await planIDInput.focus();
+await page.keyboard.press('Control+A');
+await page.keyboard.press('Backspace');
+result.emptyIDKeepsCanvas = await page.locator('.react-flow__node[data-id="plan"]').count() === 1
+  && await planIDInput.inputValue() === '';
+await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
+const emptyIDDraft = JSON.parse(await page.getByLabel('工作流 JSON 源码').inputValue());
+result.emptyIDKeepsReferences = emptyIDDraft.nodes[0].id === 'plan' && emptyIDDraft.start === 'plan'
+  && emptyIDDraft.edges.some(edge => edge.from === 'plan' && edge.to === 'split');
+result.emptyIDRejected = (await page.locator('.error-text').innerText()).includes('不能为空');
+await page.getByRole('button', { name: '流程图' }).click();
+await page.locator('.react-flow__node[data-id="plan"]').click();
+await page.getByLabel('节点 ID').focus();
+await page.keyboard.press('Control+A');
+await page.keyboard.type('planner');
+await page.keyboard.press('Enter');
+result.enterCommitsNodeID = await page.getByLabel('节点 ID').inputValue() === 'planner';
+await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
+const retypedIDDraft = JSON.parse(await page.getByLabel('工作流 JSON 源码').inputValue());
+result.retypedIDRestoresReferences = retypedIDDraft.nodes[0].id === 'planner' && retypedIDDraft.start === 'planner'
+  && retypedIDDraft.edges.some(edge => edge.from === 'planner' && edge.to === 'split');
+await page.getByRole('button', { name: '流程图' }).click();
+await page.locator('.react-flow__node[data-id="planner"]').click();
+await page.getByLabel('节点 ID').fill('planner2');
+await page.getByRole('button', { name: '校验' }).click();
+await page.getByText(/校验通过：sha256:/).waitFor({ timeout: 6000 });
+await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
+const validateClickDraft = JSON.parse(await page.getByLabel('工作流 JSON 源码').inputValue());
+result.validateClickCommitsPendingID = validateClickDraft.nodes[0].id === 'planner2' && validateClickDraft.start === 'planner2'
+  && validateClickDraft.edges.some(edge => edge.from === 'planner2' && edge.to === 'split');
+await page.getByRole('button', { name: '流程图' }).click();
+await page.locator('.react-flow__node[data-id="planner2"]').click();
+await page.getByLabel('节点 ID').fill('split');
+await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
+const duplicateIDDraft = JSON.parse(await page.getByLabel('工作流 JSON 源码').inputValue());
+result.duplicateIDRejected = (await page.locator('.error-text').innerText()).includes('已存在');
+result.duplicateTargetPreservesValidDraft = duplicateIDDraft.nodes[0].id === 'planner2'
+  && duplicateIDDraft.start === 'planner2'
+  && duplicateIDDraft.edges.some(edge => edge.from === 'planner2' && edge.to === 'split');
+await page.getByRole('button', { name: '新建起始模板' }).click();
+await page.getByRole('button', { name: '流程图' }).click();
 await page.locator('.react-flow__node').filter({ hasText: 'execute · agent' }).click();
 await page.getByLabel('节点 ID').fill('execute2');
 await page.getByRole('button', { name: 'JSON 源码', exact: true }).click();
@@ -231,7 +274,9 @@ agentProc.kill('SIGTERM');
 result.errors = [...new Set(result.errors)];
 console.log(JSON.stringify(result, null, 2));
 const required = [
-  'seedPublished', 'agentServerStarted', 'nodeRenamePersisted', 'argvEditable', 'connectAddsEdge',
+  'seedPublished', 'agentServerStarted', 'emptyIDKeepsCanvas', 'emptyIDKeepsReferences', 'emptyIDRejected',
+  'retypedIDRestoresReferences', 'enterCommitsNodeID', 'validateClickCommitsPendingID',
+  'duplicateIDRejected', 'duplicateTargetPreservesValidDraft', 'nodeRenamePersisted', 'argvEditable', 'connectAddsEdge',
   'edgeEndpointEditable', 'unsupportedFilePreserved', 'unsupportedCannotEnterGraph',
   'unknownFieldsPreserved', 'v2ModelFieldsEditable', 'promptEditPersisted',
   'invalidValidationRejected', 'publishBlockedUntilValid', 'validationAccepted',
