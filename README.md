@@ -97,10 +97,10 @@ go run ./cmd/jig --db ./state.db tui --workdir "$PWD"
 go run ./cmd/jig --db ./state.db tui --session SESSION_ID
 ```
 
-也可连接已启动的 HTTP 服务；工作流须已发布，服务端会为新会话绑定当前版本：
+也可连接已启动的 HTTP 服务；工作流须已发布，服务端会为新会话绑定当前版本。远程模式下 `--workdir` 是服务端的路径，省略时使用服务端启动时的工作目录；无效路径由服务端报告：
 
 ```sh
-go run ./cmd/jig tui --server http://127.0.0.1:8080 --workdir "$PWD"
+go run ./cmd/jig tui --server http://127.0.0.1:8080 --workdir /path/on/server
 go run ./cmd/jig tui --server http://127.0.0.1:8080 --session SESSION_ID
 ```
 

@@ -9,6 +9,10 @@ import (
 	"syscall"
 )
 
+// Linux keeps the established real-path sidecar location; EvalSymlinks has
+// already resolved symlink aliases before this hook is called.
+func canonicalDatabaseAlias(path string) (string, error) { return path, nil }
+
 type sessionFile struct {
 	file *os.File
 }

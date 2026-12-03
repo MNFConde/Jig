@@ -99,7 +99,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			return err
 		}
 	}
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), editorCommand(opts.open, wrap), tuiCommand(opts.open))
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), editorCommand(opts.open, wrap), tuiCommand(opts.open, jigtui.Run))
 	cmd, err := root.ExecuteContextC(ctx)
 	if !called && err == nil {
 		return 0
@@ -297,7 +297,7 @@ func launchEditorBrowser(url string) error {
 	return command.Process.Release()
 }
 
-func tuiCommand(open openService) *cobra.Command {
+func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, string, string) error) *cobra.Command {
 	var serverURL, sessionID, workDir string
 	cmd := &cobra.Command{
 		Use:   "tui",
@@ -322,11 +322,7 @@ func tuiCommand(open openService) *cobra.Command {
 			if workDir == "" {
 				workDir = "."
 			}
-			absolute, err := filepath.Abs(workDir)
-			if err != nil {
-				return fmt.Errorf("resolve work directory: %w", err)
-			}
-			return jigtui.Run(cmd.Context(), backend, absolute, sessionID)
+			return runTUI(cmd.Context(), backend, workDir, sessionID)
 		},
 	}
 	cmd.Flags().StringVar(&serverURL, "server", "", "connect to an existing Jig HTTP service")

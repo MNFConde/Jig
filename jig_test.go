@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jig/modeladapter"
 	"jig/workflow"
@@ -712,10 +715,182 @@ func generatedPlanWorkflow(t *testing.T) []byte {
 }
 
 func TestCommandAppliesConfiguredTimeout(t *testing.T) {
-	result := executeCommand(t.Context(), t.TempDir(), workflow.Node{
-		Argv: []string{"sh", "-c", "sleep 3"}, TimeoutMS: 50,
-	})
+	t.Setenv("JIG_COMMAND_HELPER", "sleep")
+	t.Setenv("JIG_COMMAND_DELAY_MS", "3000")
+	result := executeCommand(t.Context(), t.TempDir(), commandHelperNode(50))
 	if result.ExitCode != -1 || result.Error != context.DeadlineExceeded.Error() {
 		t.Fatalf("expected a timed-out command result, got %+v", result)
 	}
+}
+
+func TestCommandPreservesExitOutputAndStartErrors(t *testing.T) {
+	t.Setenv("JIG_COMMAND_HELPER", "exit")
+	t.Setenv("JIG_COMMAND_EXIT", "7")
+	result := executeCommand(t.Context(), t.TempDir(), commandHelperNode(5000))
+	if result.ExitCode != 7 || result.Stdout != "helper output" || result.Error != "" {
+		t.Fatalf("nonzero command result = %+v", result)
+	}
+	result = executeCommand(t.Context(), t.TempDir(), workflow.Node{
+		Argv: []string{filepath.Join(t.TempDir(), "missing-executable")}, TimeoutMS: 5000,
+	})
+	if result.ExitCode != -1 || result.Error == "" {
+		t.Fatalf("missing executable result = %+v", result)
+	}
+}
+
+func TestCommandTruncatesBothOutputStreams(t *testing.T) {
+	t.Setenv("JIG_COMMAND_HELPER", "large")
+	result := executeCommand(t.Context(), t.TempDir(), commandHelperNode(5000))
+	if result.ExitCode != 0 || result.Error != "" || len(result.Stdout) != commandOutputLimit || len(result.Stderr) != commandOutputLimit || !result.StdoutTruncated || !result.StderrTruncated {
+		t.Fatalf("large command output = %+v", result)
+	}
+}
+
+func TestCommandDoesNotLaunchWhenAlreadyCanceled(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "should-not-start")
+	t.Setenv("JIG_COMMAND_HELPER", "mark")
+	t.Setenv("JIG_COMMAND_READY", ready)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result := executeCommand(ctx, t.TempDir(), commandHelperNode(5000))
+	if result.ExitCode != -1 || result.Error != context.Canceled.Error() {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(ready); !os.IsNotExist(err) {
+		t.Fatalf("command was launched after cancellation: %v", err)
+	}
+}
+
+func TestCommandCancellationKillsDescendants(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant-ran")
+	ready := filepath.Join(t.TempDir(), "descendant-ready")
+	release := filepath.Join(t.TempDir(), "descendant-release")
+	t.Setenv("JIG_COMMAND_HELPER", "child")
+	t.Setenv("JIG_COMMAND_MARKER", marker)
+	t.Setenv("JIG_COMMAND_READY", ready)
+	t.Setenv("JIG_COMMAND_RELEASE", release)
+	t.Setenv("JIG_COMMAND_DELAY_MS", "1500")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan workflow.CommandResult, 1)
+	go func() { done <- executeCommand(ctx, t.TempDir(), commandHelperNode(5000)) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("descendant did not start before cancellation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	result := <-done
+	if result.ExitCode != -1 || result.Error != context.Canceled.Error() {
+		t.Fatalf("result = %+v", result)
+	}
+	if err := os.WriteFile(release, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("descendant survived cancellation: stat error=%v", err)
+	}
+}
+
+func TestCommandCleansDescendantsAfterParentExit(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant-ran")
+	ready := filepath.Join(t.TempDir(), "descendant-ready")
+	release := filepath.Join(t.TempDir(), "descendant-release")
+	t.Setenv("JIG_COMMAND_HELPER", "orphan")
+	t.Setenv("JIG_COMMAND_MARKER", marker)
+	t.Setenv("JIG_COMMAND_READY", ready)
+	t.Setenv("JIG_COMMAND_RELEASE", release)
+	result := executeCommand(t.Context(), t.TempDir(), commandHelperNode(5000))
+	if result.ExitCode != 0 || result.Error != "" {
+		t.Fatalf("parent exit result = %+v", result)
+	}
+	if !result.StdoutTruncated || !result.StderrTruncated {
+		t.Fatalf("inherited pipes should be marked truncated: %+v", result)
+	}
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatalf("descendant did not report ready: %v", err)
+	}
+	if err := os.WriteFile(release, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("descendant survived command cleanup: stat error=%v", err)
+	}
+}
+
+func TestCommandProcessHelper(t *testing.T) {
+	mode := os.Getenv("JIG_COMMAND_HELPER")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "sleep":
+		time.Sleep(time.Duration(mustEnvInt("JIG_COMMAND_DELAY_MS")) * time.Millisecond)
+	case "exit":
+		fmt.Fprint(os.Stdout, "helper output")
+		os.Exit(mustEnvInt("JIG_COMMAND_EXIT"))
+	case "large":
+		fmt.Fprint(os.Stdout, strings.Repeat("x", commandOutputLimit+1))
+		fmt.Fprint(os.Stderr, strings.Repeat("y", commandOutputLimit+1))
+		os.Exit(0)
+	case "child":
+		child := exec.Command(os.Args[0], "-test.run=TestCommandProcessHelper")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		child.Env = append(os.Environ(), "JIG_COMMAND_HELPER=mark", "JIG_COMMAND_MARKER="+os.Getenv("JIG_COMMAND_MARKER"), "JIG_COMMAND_READY="+os.Getenv("JIG_COMMAND_READY"), "JIG_COMMAND_RELEASE="+os.Getenv("JIG_COMMAND_RELEASE"))
+		if err := child.Start(); err != nil {
+			os.Exit(90)
+		}
+		for {
+			if _, err := os.Stat(os.Getenv("JIG_COMMAND_READY")); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	case "orphan":
+		child := exec.Command(os.Args[0], "-test.run=TestCommandProcessHelper")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		child.Env = append(os.Environ(), "JIG_COMMAND_HELPER=mark", "JIG_COMMAND_MARKER="+os.Getenv("JIG_COMMAND_MARKER"), "JIG_COMMAND_READY="+os.Getenv("JIG_COMMAND_READY"), "JIG_COMMAND_RELEASE="+os.Getenv("JIG_COMMAND_RELEASE"))
+		if err := child.Start(); err != nil {
+			os.Exit(90)
+		}
+		for {
+			if _, err := os.Stat(os.Getenv("JIG_COMMAND_READY")); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		os.Exit(0)
+	case "mark":
+		_ = os.WriteFile(os.Getenv("JIG_COMMAND_READY"), []byte("ready"), 0600)
+		for {
+			if _, err := os.Stat(os.Getenv("JIG_COMMAND_RELEASE")); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		_ = os.WriteFile(os.Getenv("JIG_COMMAND_MARKER"), []byte("alive"), 0600)
+		os.Exit(0)
+	}
+	time.Sleep(10 * time.Second)
+	_ = os.WriteFile(os.Getenv("JIG_COMMAND_MARKER"), []byte("alive"), 0600)
+	os.Exit(0)
+}
+
+func commandHelperNode(timeoutMS int) workflow.Node {
+	exe, _ := os.Executable()
+	return workflow.Node{Argv: []string{exe, "-test.run=TestCommandProcessHelper"}, TimeoutMS: timeoutMS}
+}
+
+func mustEnvInt(name string) int {
+	value, _ := strconv.Atoi(os.Getenv(name))
+	return value
 }

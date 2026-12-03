@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
@@ -282,7 +281,7 @@ func readFileTool(rootPath string) (tool.BaseTool, error) {
 				slog.InfoContext(ctx, "jig tool call", "tool", "read_file", "node_id", sessionValues["jig_node_id"], "step_id", sessionValues["jig_step_id"], "path", input.Path, "bytes", byteCount, "duration_ms", time.Since(started).Milliseconds(), "status", status, "error_code", failure)
 			}()
 			name := filepath.Clean(input.Path)
-			if name == "." || filepath.IsAbs(input.Path) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+			if name == "." || !filepath.IsLocal(input.Path) {
 				failure = "path_outside_workdir"
 				return nil, fmt.Errorf("%w: path must stay inside the working directory", ErrReadTool)
 			}
@@ -291,7 +290,7 @@ func readFileTool(rootPath string) (tool.BaseTool, error) {
 				return nil, fmt.Errorf("%w: working directory could not be opened", ErrReadTool)
 			}
 			defer root.Close()
-			file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			file, err := openReadFile(root, name)
 			if err != nil {
 				return nil, fmt.Errorf("%w: file could not be read", ErrReadTool)
 			}

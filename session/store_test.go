@@ -1,12 +1,15 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -76,6 +79,33 @@ func TestCreateBindsPublishedSnapshotAndInitialCheckpoint(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Seq != 1 || events[0].Type != "session_created" {
 		t.Fatalf("initial events = %+v, want one session_created event", events)
+	}
+}
+
+func TestDatabasePathWithURLCharactersPersists(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state #1 %.db")
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Publish(ctx, "v1", []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if got, err := reopened.Status(ctx, state.ID); err != nil || got.WorkflowVersion != "v1" {
+		t.Fatalf("reopen database %q: state=%+v error=%v", path, got, err)
 	}
 }
 
@@ -264,7 +294,12 @@ func TestSessionLockUsesCanonicalDatabasePath(t *testing.T) {
 	if err := os.Mkdir(actualDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(actualDir, aliasDir); err != nil {
+	if runtime.GOOS == "windows" {
+		output, err := exec.Command("cmd.exe", "/c", "mklink", "/J", aliasDir, actualDir).CombinedOutput()
+		if err != nil {
+			t.Fatalf("create directory junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(actualDir, aliasDir); err != nil {
 		t.Fatal(err)
 	}
 	first, err := Open(ctx, filepath.Join(actualDir, "state.db"))
@@ -294,6 +329,41 @@ func TestSessionLockUsesCanonicalDatabasePath(t *testing.T) {
 	}
 }
 
+func TestSessionLockUsesCaseAliasWhenFilesystemSupportsIt(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "State.DB")
+	first, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	alias := filepath.Join(root, "state.db")
+	if _, err := os.Stat(alias); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	second, err := Open(ctx, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if err := first.Publish(ctx, "v1", []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	session, err := first.Create(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance, err := first.Claim(ctx, session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer advance.Close()
+	if _, err := second.Claim(ctx, session.ID, 0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("claim through case alias: got %v, want ErrConflict", err)
+	}
+}
+
 func TestOpenRejectsHardLinkedDatabaseAliases(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -311,6 +381,76 @@ func TestOpenRejectsHardLinkedDatabaseAliases(t *testing.T) {
 	if _, err := Open(ctx, filepath.Join(root, "alias.db")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Open hard-linked alias: got %v, want ErrInvalid", err)
 	}
+}
+
+func TestSessionLockReleasedAfterProcessCrash(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Publish(ctx, "v1", []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSessionLockCrashChild$", "--")
+	cmd.Env = append(os.Environ(), "JIG_LOCK_CHILD_DB="+path, "JIG_LOCK_CHILD_SESSION="+session.ID)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || line != "locked\n" {
+		_ = cmd.Process.Kill()
+		t.Fatalf("child lock handshake = %q, err=%v", line, err)
+	}
+	contender, err := Open(ctx, path)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	if _, err := contender.Claim(ctx, session.ID, 0); !errors.Is(err, ErrConflict) {
+		_ = cmd.Process.Kill()
+		t.Fatalf("claim while child alive: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	claim, err := contender.Claim(ctx, session.ID, 0)
+	if err != nil {
+		t.Fatalf("claim after child crash: %v", err)
+	}
+	_ = claim.Close()
+	_ = contender.Close()
+}
+
+func TestSessionLockCrashChild(t *testing.T) {
+	path := os.Getenv("JIG_LOCK_CHILD_DB")
+	id := os.Getenv("JIG_LOCK_CHILD_SESSION")
+	if path == "" || id == "" {
+		return
+	}
+	store, err := Open(context.Background(), path)
+	if err != nil {
+		os.Exit(2)
+	}
+	if _, err := store.Claim(context.Background(), id, 0); err != nil {
+		os.Exit(3)
+	}
+	_, _ = os.Stdout.WriteString("locked\n")
+	select {}
 }
 
 func TestConcurrentOpenInitializesSchemaOnce(t *testing.T) {

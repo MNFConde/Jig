@@ -376,17 +376,34 @@ func (s *Service) Fork(ctx context.Context, id string, revision int64, checkpoin
 	if err != nil {
 		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
 	}
-	info, err := os.Stat(path)
+	info, err := directoryIdentity(path)
 	if err != nil {
 		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
 	}
 	if !info.IsDir() {
 		return session.Session{}, fmt.Errorf("%w: work directory must be a directory", session.ErrInvalid)
 	}
-	if filepath.Clean(path) == filepath.Clean(parent.WorkDir) {
+	parentInfo, err := directoryIdentity(parent.WorkDir)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("%w: inspect source work directory: %w", session.ErrInvalid, err)
+	}
+	if !parentInfo.IsDir() {
+		return session.Session{}, fmt.Errorf("%w: source work directory must be a directory", session.ErrInvalid)
+	}
+	if os.SameFile(info, parentInfo) {
 		return session.Session{}, fmt.Errorf("%w: fork work directory must differ from source", session.ErrInvalid)
 	}
 	return s.store.Fork(ctx, id, revision, checkpoint, path)
+}
+
+// Stat through an open handle so SameFile has a verified identity on Windows.
+func directoryIdentity(path string) (os.FileInfo, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return file.Stat()
 }
 
 // Compress stores caller-provided summary text as the session's active context.

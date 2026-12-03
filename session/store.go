@@ -97,7 +97,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("create session lock directory: %w", err)
 	}
 
-	dbURL := url.URL{Scheme: "file", Path: canonicalPath}
+	// A Windows drive path needs the third slash in file:///C:/...; otherwise
+	// the drive is parsed as a URI authority instead of an absolute file path.
+	sqlitePath := filepath.ToSlash(canonicalPath)
+	if !strings.HasPrefix(sqlitePath, "/") {
+		sqlitePath = "/" + sqlitePath
+	}
+	dbURL := url.URL{Scheme: "file", Path: sqlitePath}
 	query := url.Values{}
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "foreign_keys(1)")
@@ -711,6 +717,10 @@ func canonicalDatabasePath(path string) (string, error) {
 	canonical, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize database path: %w", err)
+	}
+	canonical, err = canonicalDatabaseAlias(filepath.Clean(canonical))
+	if err != nil {
+		return "", fmt.Errorf("resolve database path alias: %w", err)
 	}
 	return filepath.Clean(canonical), nil
 }

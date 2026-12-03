@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"syscall"
 	"time"
 
 	"jig/session"
@@ -42,45 +38,6 @@ func runAction(ctx context.Context, attempt *session.Advance, node workflow.Node
 		return result, fmt.Errorf("persist command result: %w", err)
 	}
 	return result, nil
-}
-
-func executeCommand(ctx context.Context, workDir string, node workflow.Node) workflow.CommandResult {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(node.TimeoutMS)*time.Millisecond)
-	defer cancel()
-	var stdout, stderr commandOutput
-	cmd := exec.CommandContext(ctx, node.Argv[0], node.Argv[1:]...)
-	cmd.Dir = workDir
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		// Kill the command group so ordinary child processes cannot hold the pipes open.
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	result := workflow.CommandResult{
-		Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(),
-		StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated,
-	}
-	if err == nil {
-		return result
-	}
-	if ctx.Err() != nil {
-		result.ExitCode = -1
-		result.Error = ctx.Err().Error()
-		return result
-	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() >= 0 {
-		result.ExitCode = exitErr.ExitCode()
-		return result
-	}
-	result.ExitCode = -1
-	result.Error = err.Error()
-	return result
 }
 
 type commandOutput struct {

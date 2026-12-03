@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -179,18 +178,12 @@ func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, "linked.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	baseTool, err := readFileTool(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reader := baseTool.(tool.InvokableTool)
-	for _, path := range []string{"../outside.txt", "linked.txt", "pipe"} {
+	for _, path := range []string{"../outside.txt", outside, "."} {
 		started := time.Now()
 		if _, err := reader.InvokableRun(context.Background(), fmt.Sprintf(`{"path":%q}`, path)); !errors.Is(err, ErrReadTool) {
 			t.Fatalf("expected %q to be rejected", path)
@@ -199,6 +192,14 @@ func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
 			t.Fatalf("read of %q blocked", path)
 		}
 	}
+	t.Run("symlink escape", func(t *testing.T) {
+		if err := os.Symlink(outside, filepath.Join(dir, "linked.txt")); err != nil {
+			t.Skipf("creating symlink is unavailable: %v", err)
+		}
+		if _, err := reader.InvokableRun(context.Background(), `{"path":"linked.txt"}`); !errors.Is(err, ErrReadTool) {
+			t.Fatalf("symlink escape was accepted: %v", err)
+		}
+	})
 }
 
 func writeToolCall(t *testing.T, w http.ResponseWriter, name, args string) {

@@ -13,6 +13,17 @@ updated: 2026-12-04
 
 此前 Linux 安装、旧会话恢复和性能复测已完成，证据保留在下文；它们不证明 Windows、macOS 或 WSL 已通过。三平台架构适配、测试矩阵及自动化验收尚未完成，阶段 7 尚未通过。三平台适配后须按新通过条件复核既有 Linux 证据和其余平台；真实 WSL 验收仍未执行，但不再阻塞首版。
 
+## 阶段 7 前置本地适配与检查
+
+2026-12-04 在 Linux amd64（内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4`）完成本地适配检查。会话锁、数据库别名、命令进程组或作业对象、受控读取与目录身份的共同目标见[三平台行为契约](../10-contracts.md#阶段-7-前置三平台行为)。
+
+- 在工作区运行 `GOCACHE=/tmp/jig-gocache make check-go`，格式、`go vet ./...` 和 `go test ./...` 均通过。测试的临时数据库、进程和符号链接位于 Linux 原生 `/tmp`。另外用 `go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity)' .` 复跑命令取消、后代清理、截断和目录身份用例，通过；会话包另覆盖包含空格、`#` 和 `%` 的数据库路径与重开。Windows 的文件 URI 按盘符路径构造，运行时行为待原生验证。
+- 在排除 `.git`、本地知识目录和依赖目录的 `/tmp` 原生源码快照中，用 `corepack pnpm@11.25.0 --dir web install --frozen-lockfile --offline --store-dir /tmp/jig-pnpm-store` 安装，再运行 `make check-web PNPM='corepack pnpm@11.25.0'`，TypeScript 检查与 Vite 构建通过。共享挂载不支持 pnpm 所需的符号链接。
+- 在 Linux 上使用 `GOOS=windows GOARCH=amd64 go build -o /tmp/jig-prereq-windows.exe ./cmd/jig` 和 `GOOS=darwin GOARCH=arm64 go build -o /tmp/jig-prereq-macos ./cmd/jig` 交叉构建 CLI，均通过。两个目标的核心、会话、CLI、模型适配、TUI 和 Web 测试包也分别以 `go test -c` 交叉编译；这些仅验证编译，不代表非 Linux 运行时通过。
+- [原生核心矩阵](../../.github/workflows/core.yml)配置 Linux、Windows 和 macOS runner：各系统构建 CLI、检查格式和指定包的 vet，运行会话/工作流/读取/TUI/Web 以及命令、目录身份、远程路径回归；Linux 另运行完整 `make check-go`。该矩阵不替代阶段 7 的实际发布包、跨平台远程 TUI 和 PTY/ConPTY 验收。
+
+Windows 和 macOS 的真实系统锁、目录联接或大小写别名、子进程与终端行为仍待 GitHub Actions 原生运行；前置事项及阶段 7 均保持未通过。远程运行结果必须与具体提交和 runner 对应，不能以交叉编译或工作流配置代替。
+
 ## 发布包验收口径
 
 - 先列候选交付表，逐平台记录最低系统版本、CPU 架构、安装包格式、默认数据目录、`--db` 覆盖方式与升级步骤。具体支持组合以实际验收结果确定。
