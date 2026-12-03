@@ -17,6 +17,7 @@ import (
 
 	"jig"
 	"jig/session"
+	"jig/workflow"
 )
 
 const maxRequestBody = 1 << 20
@@ -31,6 +32,7 @@ func New(service *jig.Service) http.Handler {
 	mux.HandleFunc("POST /api/v1/workflows/publish", a.workflow(true))
 	mux.HandleFunc("POST /api/v1/sessions", a.create)
 	mux.HandleFunc("GET /api/v1/sessions/{id}", a.status)
+	mux.HandleFunc("GET /api/v1/sessions/{id}/workflow", a.workflowSnapshot)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", a.message)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/step", a.step)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/confirm", a.confirm)
@@ -97,11 +99,11 @@ func routeExists(path string) bool {
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	return len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" ||
-		len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && (parts[4] == "messages" || parts[4] == "step" || parts[4] == "confirm" || parts[4] == "retry" || parts[4] == "failure" || parts[4] == "events") ||
+		len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && (parts[4] == "workflow" || parts[4] == "messages" || parts[4] == "step" || parts[4] == "confirm" || parts[4] == "retry" || parts[4] == "failure" || parts[4] == "events") ||
 		len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "events" && parts[5] == "stream"
 }
 func knownRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/healthz" || validSessionBase(path) || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
+	if method == http.MethodGet && (path == "/healthz" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
 		return true
 	}
 	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
@@ -228,6 +230,18 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result(s))
 }
+
+func (a *API) workflowSnapshot(w http.ResponseWriter, r *http.Request) {
+	definition, err := a.service.Workflow(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, session.Session{}, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		WorkflowVersion string              `json:"workflow_version"`
+		Definition      workflow.Definition `json:"definition"`
+	}{definition.Version, definition})
+}
 func (a *API) message(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Revision *int64 `json:"revision"`
@@ -351,6 +365,8 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) stream(w http.ResponseWriter, r *http.Request) {
+	output, stopOutput := a.service.SubscribeOutput(r.Context(), r.PathValue("id"))
+	defer stopOutput()
 	var after int64
 	var err error
 	if id := r.Header.Get("Last-Event-ID"); id != "" {
@@ -412,6 +428,18 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case frame, ok := <-output:
+			if !ok {
+				return
+			}
+			payload, marshalErr := json.Marshal(frame)
+			if marshalErr != nil {
+				return
+			}
+			if _, writeErr := fmt.Fprintf(w, "event: transient\ndata: %s\n\n", payload); writeErr != nil {
+				return
+			}
+			flusher.Flush()
 		case <-ticker.C:
 		case <-heartbeat.C:
 			if _, e := io.WriteString(w, ": heartbeat\n\n"); e != nil {

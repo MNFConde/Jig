@@ -44,13 +44,13 @@ func TestAgentUsesReadToolAndReviewSpecialist(t *testing.T) {
 		step := requests.Add(1)
 		switch step {
 		case 1:
-			writeToolCall(t, w, "jig_review_specialist", `{"request":"Review notes.txt"}`)
+			writeToolCallStream(t, w, "jig_review_specialist", `{"request":"Review notes.txt"}`)
 		case 2:
-			writeToolCall(t, w, "read_file", `{"path":"notes.txt"}`)
+			writeToolCallStream(t, w, "read_file", `{"path":"notes.txt"}`)
 		case 3:
-			writeMessage(t, w, "Review found one concern in notes.txt.")
+			writeMessageStream(t, w, "Review found one concern in notes.txt.")
 		case 4:
-			writeMessage(t, w, "Reviewed notes.txt and found one concern.")
+			writeMessageStream(t, w, "Reviewed notes.txt and found one concern.")
 		default:
 			t.Errorf("unexpected model request %d; roles=%v", step, payload.Messages)
 			writeMessage(t, w, "unexpected")
@@ -59,6 +59,7 @@ func TestAgentUsesReadToolAndReviewSpecialist(t *testing.T) {
 	defer server.Close()
 
 	var logs strings.Builder
+	var streamed strings.Builder
 	oldLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(oldLogger) })
@@ -71,12 +72,16 @@ func TestAgentUsesReadToolAndReviewSpecialist(t *testing.T) {
 	result, err := agent(context.Background(), workflow.AgentInput{
 		NodeID: "review", Kind: workflow.KindAgent, Prompt: "Review the input",
 		Step: 1, StepID: "review-step", StepTitle: "Review", Plan: []workflow.PlanStep{{ID: "review-step", Title: "Review"}},
+		EmitOutput: func(text string) { streamed.WriteString(text) },
 	})
 	if err != nil {
 		t.Fatalf("run agent: %v; requests=%d; logs=%s", err, requests.Load(), logs.String())
 	}
 	if result != "Reviewed notes.txt and found one concern." {
 		t.Fatalf("unexpected result %q", result)
+	}
+	if streamed.String() != result {
+		t.Fatalf("streamed output=%q result=%q", streamed.String(), result)
 	}
 	if requests.Load() != 4 {
 		t.Fatalf("expected main agent, review specialist and read tool calls; got %d requests", requests.Load())
@@ -94,19 +99,23 @@ func TestSplitRunsOneModelTurn(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		writeMessage(t, w, `{"steps":[{"id":"inspect","title":"Inspect inputs"}]}`)
+		writeMessageStream(t, w, `{"steps":[{"id":"inspect","title":"Inspect inputs"}]}`)
 	}))
 	defer server.Close()
 	agent, err := NewAgent(context.Background(), workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 1000}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := agent(context.Background(), workflow.AgentInput{NodeID: "split", Kind: workflow.KindSplit, Prompt: "Split"})
+	var streamed strings.Builder
+	got, err := agent(context.Background(), workflow.AgentInput{NodeID: "split", Kind: workflow.KindSplit, Prompt: "Split", EmitOutput: func(text string) { streamed.WriteString(text) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != `{"steps":[{"id":"inspect","title":"Inspect inputs"}]}` || requests.Load() != 1 {
 		t.Fatalf("response=%q requests=%d", got, requests.Load())
+	}
+	if streamed.String() != got {
+		t.Fatalf("streamed output=%q response=%q", streamed.String(), got)
 	}
 }
 
@@ -199,9 +208,21 @@ func writeToolCall(t *testing.T, w http.ResponseWriter, name, args string) {
 	}}, "tool_calls")
 }
 
+func writeToolCallStream(t *testing.T, w http.ResponseWriter, name, args string) {
+	t.Helper()
+	writeStreamResponse(t, w, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{
+		map[string]any{"index": 0, "id": fmt.Sprintf("call_%s", name), "type": "function", "function": map[string]string{"name": name, "arguments": args}},
+	}}, "tool_calls")
+}
+
 func writeMessage(t *testing.T, w http.ResponseWriter, content string) {
 	t.Helper()
 	writeResponse(t, w, map[string]any{"role": "assistant", "content": content}, "stop")
+}
+
+func writeMessageStream(t *testing.T, w http.ResponseWriter, content string) {
+	t.Helper()
+	writeStreamResponse(t, w, map[string]any{"role": "assistant", "content": content}, "stop")
 }
 
 func writeResponse(t *testing.T, w http.ResponseWriter, message map[string]any, finish string) {
@@ -213,4 +234,19 @@ func writeResponse(t *testing.T, w http.ResponseWriter, message map[string]any, 
 	}); err != nil {
 		t.Errorf("encode response: %v", err)
 	}
+}
+
+func writeStreamResponse(t *testing.T, w http.ResponseWriter, delta map[string]any, finish string) {
+	t.Helper()
+	w.Header().Set("Content-Type", "text/event-stream")
+	chunk := map[string]any{
+		"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "mock",
+		"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
+	}
+	encoded, err := json.Marshal(chunk)
+	if err != nil {
+		t.Errorf("encode response: %v", err)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", encoded)
 }

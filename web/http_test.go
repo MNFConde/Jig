@@ -1,18 +1,23 @@
 package web
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"jig"
 	"jig/session"
+	"jig/workflow"
 )
 
 func testAPI(t *testing.T) (*jig.Service, http.Handler) {
@@ -72,6 +77,163 @@ func TestEventsReturnsBatchCursorAndSession(t *testing.T) {
 	}
 	if got.Session.Revision != 0 || len(got.Events) != 0 || got.Next != 1 {
 		t.Fatalf("unexpected empty batch: %+v", got)
+	}
+}
+
+func TestWorkflowSnapshotUsesSessionPinnedVersion(t *testing.T) {
+	svc, handler := testAPI(t)
+	state, err := svc.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed workflow.Definition
+	if err := json.Unmarshal(definition, &changed); err != nil {
+		t.Fatal(err)
+	}
+	changed.Steps[0] = "Published after this session"
+	newDefinition, err := json.Marshal(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := svc.PublishWorkflow(context.Background(), newDefinition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publication.Version == state.WorkflowVersion {
+		t.Fatal("test workflow publication did not create a different version")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+state.ID+"/workflow", nil)
+	req.Host = "127.0.0.1"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+	var got struct {
+		WorkflowVersion string              `json:"workflow_version"`
+		Definition      workflow.Definition `json:"definition"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.WorkflowVersion != state.WorkflowVersion || got.Definition.Steps[0] != "First change" {
+		t.Fatalf("snapshot was not pinned: %+v", got)
+	}
+}
+
+func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T) {
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	agent := func(_ context.Context, input workflow.AgentInput) (string, error) {
+		if input.NodeID == "plan" {
+			once.Do(func() {
+				if input.EmitOutput != nil {
+					input.EmitOutput("streaming response")
+				}
+				close(entered)
+				<-release
+			})
+		}
+		return "complete response", nil
+	}
+	svc, err := jig.OpenWithAgent(ctx, filepath.Join(t.TempDir(), "state.db"), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PublishWorkflow(ctx, definition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(New(svc))
+	defer server.Close()
+	streamCtx, cancelStream := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelStream()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, server.URL+"/api/v1/sessions/"+state.ID+"/events/stream?after=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("status=%d body=%s", response.StatusCode, body)
+	}
+	advanced := make(chan error, 1)
+	go func() {
+		_, err := svc.Advance(ctx, state.ID, state.Revision)
+		advanced <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("advance did not reach model")
+	}
+	reader := bufio.NewReader(response.Body)
+	var frame []string
+	for {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("read SSE frame: %v", readErr)
+		}
+		if line == "\n" || line == "\r\n" {
+			if len(frame) > 0 && strings.Contains(strings.Join(frame, ""), "event: transient") {
+				break
+			}
+			frame = nil
+			continue
+		}
+		frame = append(frame, line)
+	}
+	if strings.Contains(strings.Join(frame, ""), "id:") {
+		t.Fatalf("transient SSE frame unexpectedly has a persistent id: %q", frame)
+	}
+	var output jig.OutputFrame
+	for _, line := range frame {
+		if strings.HasPrefix(line, "data: ") {
+			if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data: "))), &output); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if output.Kind != "output_delta" || output.OperationID == "" || output.NodeID != "plan" || output.Text != "streaming response" {
+		t.Fatalf("unexpected transient output: %+v", output)
+	}
+	select {
+	case err := <-advanced:
+		t.Fatalf("advance completed before releasing model: %v", err)
+	default:
+	}
+	close(release)
+	select {
+	case err := <-advanced:
+		if err != nil {
+			t.Fatalf("advance: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("advance did not complete")
+	}
+	_, events, cursor, err := svc.ReadEventBatch(ctx, state.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor == 0 || len(events) < 2 {
+		t.Fatalf("expected committed event batch, cursor=%d events=%+v", cursor, events)
 	}
 }
 

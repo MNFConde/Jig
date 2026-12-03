@@ -31,6 +31,8 @@ type runCall struct {
 	planResponse          string
 	planContext           string
 	persistPlan           func(context.Context, []PlanStep, string, string) error
+	operationID           string
+	observeOutput         func(OutputDelta)
 }
 
 func (call *runCall) setInspectError(err error) {

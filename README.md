@@ -62,6 +62,26 @@ curl -sS "$base/api/v1/sessions/$id/events?after=0"
 
 事件查询返回同一读取视图中的会话状态、事件数组和 `next_cursor`；用该游标调用事件流可续传。完整路由、错误码及 SSE 行为见[首版契约](docs/10-contracts.md#阶段-4-http-服务)，复跑阶段 4 的并发、续传和发布验收见[阶段 4 HTTP 验收](docs/testing/phase4.md)。
 
+## 使用交互 TUI
+
+默认直接打开本地 SQLite，创建会话并显示绑定工作流的只读流程图。输入普通文本后按 Enter 将消息加入会话；输入 `/run` 推进一步，按步骤暂停后用 `/continue` 恢复。输入 `/switch SESSION_ID` 切换到已有会话，`/new` 创建另一个会话，`/failure` 查看失败及恢复选项。未知外部动作需由用户明确输入 `/confirm ACTION_KEY JSON_RESULT` 或 `/retry [ACTION_KEY]`；界面不会自动重跑动作。按 Ctrl+C 退出。
+
+```sh
+go run ./cmd/jig --db ./state.db tui --workdir "$PWD"
+go run ./cmd/jig --db ./state.db tui --session SESSION_ID
+```
+
+也可连接已启动的 HTTP 服务；工作流须已发布，服务端会为新会话绑定当前版本：
+
+```sh
+go run ./cmd/jig tui --server http://127.0.0.1:8080 --workdir "$PWD"
+go run ./cmd/jig tui --server http://127.0.0.1:8080 --session SESSION_ID
+```
+
+模型生成时，Agent 文本会逐段显示；成功提交后以持久事件为准。事件流断开会按最后持久事件游标重连，并核对会话状态；推进请求不会因断线被自动重发。输入 `/help` 查看交互命令。
+
+阶段 5 的真实 PTY、实时输出、恢复和 HTTP 续接验收命令及结果见[阶段 5 TUI 验收](docs/testing/phase5.md)。
+
 ## 跑真实模型验收
 
 启动本地 OpenAI-compatible 模型服务后，先构建 CLI，再用示例从临时数据库和工作目录运行两步计划。每个推进命令都运行在独立 CLI 进程中。脚本检查实际 `read_file`、审查子 Agent 调用、测试输出和沉淀文件。

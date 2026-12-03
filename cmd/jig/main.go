@@ -18,6 +18,7 @@ import (
 
 	"jig"
 	"jig/session"
+	jigtui "jig/tui"
 	"jig/web"
 )
 
@@ -94,7 +95,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			return err
 		}
 	}
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap))
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), tuiCommand(opts.open))
 	cmd, err := root.ExecuteContextC(ctx)
 	if !called && err == nil {
 		return 0
@@ -154,6 +155,44 @@ func serveCommand(open openService, wrap bindAction) *cobra.Command {
 		}
 		return response{Status: "stopped"}, nil
 	})
+	return cmd
+}
+
+func tuiCommand(open openService) *cobra.Command {
+	var serverURL, sessionID, workDir string
+	cmd := &cobra.Command{
+		Use:   "tui",
+		Short: "Open the interactive terminal interface",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var backend jigtui.Backend
+			if serverURL != "" {
+				remote, err := jigtui.NewHTTPBackend(serverURL)
+				if err != nil {
+					return err
+				}
+				backend = remote
+			} else {
+				service, err := open(cmd.Context())
+				if err != nil {
+					return err
+				}
+				defer service.Close()
+				backend = jigtui.LocalBackend{Service: service}
+			}
+			if workDir == "" {
+				workDir = "."
+			}
+			absolute, err := filepath.Abs(workDir)
+			if err != nil {
+				return fmt.Errorf("resolve work directory: %w", err)
+			}
+			return jigtui.Run(cmd.Context(), backend, absolute, sessionID)
+		},
+	}
+	cmd.Flags().StringVar(&serverURL, "server", "", "connect to an existing Jig HTTP service")
+	cmd.Flags().StringVar(&sessionID, "session", "", "open an existing session instead of creating one")
+	cmd.Flags().StringVar(&workDir, "workdir", ".", "working directory for a newly created session")
 	return cmd
 }
 

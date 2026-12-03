@@ -18,7 +18,7 @@ updated: 2026-12-03
 | 文档 | 内容 |
 | --- | --- |
 | [架构总纲](00-architecture.md) | 核心、存储、CLI、服务和界面的依赖方向。 |
-| [首版契约](10-contracts.md) | 工作流、会话、事件和 CLI 的对外行为。 |
+| [首版契约](10-contracts.md) | 工作流、会话、事件、CLI、HTTP 和交互 TUI 的对外行为。 |
 | [模型适配设计](11-model-adapter.md) | 阶段 3 模型快照、Eino Runner、受控工具和失败观测。 |
 | [会话历史检查点、回退与分叉](12-session-history.md) | 阶段 3.6 历史检查点、回退和分叉契约及验收口径。 |
 | [会话上下文压缩](12-context-compression.md) | 阶段 3.7 摘要来源、检查点上下文替换与兼容契约。 |
@@ -34,6 +34,7 @@ updated: 2026-12-03
 | [模型适配真实验收](testing/phase3-model.md) | 本地 OpenAI-compatible 模型的跨进程步骤、工具调用与产物核对。 |
 | [失败与恢复验收](testing/phase3-recovery.md) | 模型与子 Agent 失败、动作确认和显式重试。 |
 | [阶段 4 HTTP 验收](testing/phase4.md) | CLI 与 HTTP 并发推进、SSE 续传及同进程配置发布版本绑定。 |
+| [阶段 5 TUI 验收](testing/phase5.md) | 真实 PTY 输入、模型流式片段、暂停恢复、会话切换及 HTTP 断线续接。 |
 | [执行清单](../todo.todo) | 当前可执行项目步骤。 |
 
 修改时先更新所属文档，再由其他文档链接引用。环境安装与检查命令见 [README](../README.md)。

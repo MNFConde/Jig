@@ -18,15 +18,25 @@ type Agent func(context.Context, AgentInput) (string, error)
 
 // AgentInput carries a workflow prompt and the current plan-step context.
 type AgentInput struct {
-	NodeID     string
-	Kind       string
-	Prompt     string
-	Step       int
-	StepID     string
-	StepTitle  string
-	Plan       []PlanStep
-	Messages   []string
-	TestResult *CommandResult
+	NodeID      string
+	Kind        string
+	Prompt      string
+	Step        int
+	StepID      string
+	StepTitle   string
+	Plan        []PlanStep
+	Messages    []string
+	TestResult  *CommandResult
+	OperationID string
+	EmitOutput  func(string)
+}
+
+// OutputDelta is temporary generated text observed during one operation.
+type OutputDelta struct {
+	OperationID string
+	NodeID      string
+	Step        int
+	Text        string
 }
 
 // PlanStep is one stable, ordered item in an accepted execution plan.
@@ -421,7 +431,12 @@ func (g *Graph) RunWithPlan(ctx context.Context, checkpoint []byte, messages []s
 // RunWithPlanContext resumes an accepted plan with message identities and
 // optional compressed context metadata stored alongside its checkpoint.
 func (g *Graph) RunWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error) (Result, error) {
-	return g.runWithPlanContext(ctx, checkpoint, messages, messageSources, contextOverride, agent, execute, accepted, planResponse, planContext, persist, false)
+	return g.RunWithPlanContextObserved(ctx, checkpoint, messages, messageSources, contextOverride, agent, execute, accepted, planResponse, planContext, persist, "", nil)
+}
+
+// RunWithPlanContextObserved is RunWithPlanContext with an optional transient output observer.
+func (g *Graph) RunWithPlanContextObserved(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error, operationID string, observe func(OutputDelta)) (Result, error) {
+	return g.runWithPlanContext(ctx, checkpoint, messages, messageSources, contextOverride, agent, execute, accepted, planResponse, planContext, persist, false, operationID, observe)
 }
 
 // InspectContext restores an opaque Eino checkpoint and extracts its message
@@ -430,7 +445,7 @@ func (g *Graph) InspectContext(ctx context.Context, checkpoint []byte, messages 
 	if len(checkpoint) == 0 {
 		return nil, errors.New("checkpoint bytes are required for context inspection")
 	}
-	result, err := g.runWithPlanContext(ctx, checkpoint, messages, messageSources, nil, FixedAgent, nil, accepted, planResponse, planContext, nil, true)
+	result, err := g.runWithPlanContext(ctx, checkpoint, messages, messageSources, nil, FixedAgent, nil, accepted, planResponse, planContext, nil, true, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +455,7 @@ func (g *Graph) InspectContext(ctx context.Context, checkpoint []byte, messages 
 	return cloneContextMessages(result.Context), nil
 }
 
-func (g *Graph) runWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error, inspectOnly bool) (Result, error) {
+func (g *Graph) runWithPlanContext(ctx context.Context, checkpoint []byte, messages []string, messageSources []int64, contextOverride []ContextMessage, agent Agent, execute ExecuteCommand, accepted []PlanStep, planResponse, planContext string, persist func(context.Context, []PlanStep, string, string) error, inspectOnly bool, operationID string, observe func(OutputDelta)) (Result, error) {
 	if g == nil || g.runnable == nil {
 		return Result{Status: "failed"}, errors.New("workflow graph is not compiled")
 	}
@@ -459,6 +474,7 @@ func (g *Graph) runWithPlanContext(ctx context.Context, checkpoint []byte, messa
 		definitionVersion: g.definition.Version,
 		acceptedPlan:      clonePlan(accepted), planResponse: planResponse, planContext: planContext,
 		persistPlan: persist, hasAcceptedPlan: len(accepted) > 0,
+		operationID: operationID, observeOutput: observe,
 	}
 	ctx = context.WithValue(ctx, runCallContextKey{}, call)
 	ctx = context.WithValue(ctx, checkpointStoreContextKey{}, store)
@@ -709,6 +725,14 @@ func readRunState(ctx context.Context) (graphState, error) {
 }
 
 func callAgent(ctx context.Context, call *runCall, input AgentInput) (string, error) {
+	input.OperationID = call.operationID
+	if call.observeOutput != nil {
+		input.EmitOutput = func(text string) {
+			if text != "" {
+				call.observeOutput(OutputDelta{OperationID: call.operationID, NodeID: input.NodeID, Step: input.Step, Text: text})
+			}
+		}
+	}
 	response, err := call.agent(ctx, input)
 	if err == nil {
 		return response, nil

@@ -93,6 +93,7 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 		return nil, errors.New("configure workflow agent")
 	}
 	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: mainAgent})
+	streamingRunner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: mainAgent, EnableStreaming: true})
 	return func(runCtx context.Context, input workflow.AgentInput) (string, error) {
 		started := time.Now()
 		if runCtx == nil {
@@ -103,7 +104,22 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 		defer cancel()
 		if input.Kind == workflow.KindSplit {
 			started := time.Now()
-			response, err := chatModel.Generate(callCtx, []*schema.Message{
+			if input.EmitOutput == nil {
+				response, err := chatModel.Generate(callCtx, []*schema.Message{
+					{Role: schema.System, Content: "Return only JSON with shape {\"steps\":[{\"id\":\"…\",\"title\":\"…\"}]} and no other text."},
+					schema.UserMessage(request),
+				})
+				if err != nil {
+					logObservation(input, time.Since(started), "error", "model_request_failed")
+					if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+						return "", fmt.Errorf("%w: node %s", ErrModelTimeout, input.NodeID)
+					}
+					return "", fmt.Errorf("%w: transport or response error", ErrModelRequest)
+				}
+				logObservation(input, time.Since(started), "ok", "")
+				return response.Content, nil
+			}
+			stream, err := chatModel.Stream(callCtx, []*schema.Message{
 				{Role: schema.System, Content: "Return only JSON with shape {\"steps\":[{\"id\":\"…\",\"title\":\"…\"}]} and no other text."},
 				schema.UserMessage(request),
 			})
@@ -114,10 +130,36 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 				}
 				return "", fmt.Errorf("%w: transport or response error", ErrModelRequest)
 			}
+			defer stream.Close()
+			var response strings.Builder
+			for {
+				chunk, recvErr := stream.Recv()
+				if errors.Is(recvErr, io.EOF) {
+					break
+				}
+				if recvErr != nil {
+					logObservation(input, time.Since(started), "error", "model_request_failed")
+					if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+						return "", fmt.Errorf("%w: node %s", ErrModelTimeout, input.NodeID)
+					}
+					return "", fmt.Errorf("%w: streaming response error", ErrModelRequest)
+				}
+				if chunk == nil || chunk.Content == "" {
+					continue
+				}
+				response.WriteString(chunk.Content)
+				if input.EmitOutput != nil {
+					input.EmitOutput(chunk.Content)
+				}
+			}
 			logObservation(input, time.Since(started), "ok", "")
-			return response.Content, nil
+			return response.String(), nil
 		}
-		iter := runner.Query(callCtx, request, adk.WithSessionValues(map[string]any{
+		selectedRunner := runner
+		if input.EmitOutput != nil {
+			selectedRunner = streamingRunner
+		}
+		iter := selectedRunner.Query(callCtx, request, adk.WithSessionValues(map[string]any{
 			"jig_node_id": input.NodeID, "jig_step_id": input.StepID,
 		}))
 		var answer string
@@ -142,14 +184,47 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 				logObservation(input, time.Since(started), "error", "model_request_failed")
 				return "", fmt.Errorf("%w: Eino agent execution failed", ErrModelRequest)
 			}
-			if event.AgentName != "jig_workflow_agent" || event.Output == nil || event.Output.MessageOutput == nil {
+			if event.Output == nil || event.Output.MessageOutput == nil {
 				continue
 			}
-			message, err := event.Output.MessageOutput.GetMessage()
-			if err != nil || message == nil {
+			visible := event.AgentName == "jig_workflow_agent"
+			output := event.Output.MessageOutput
+			if output.IsStreaming && output.MessageStream != nil {
+				var chunks []*schema.Message
+				for {
+					chunk, recvErr := output.MessageStream.Recv()
+					if errors.Is(recvErr, io.EOF) {
+						break
+					}
+					if recvErr != nil {
+						logObservation(input, time.Since(started), "error", "model_request_failed")
+						if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+							return "", fmt.Errorf("%w: node %s", ErrModelTimeout, input.NodeID)
+						}
+						return "", fmt.Errorf("%w: Eino stream failed", ErrModelRequest)
+					}
+					if chunk == nil {
+						continue
+					}
+					chunks = append(chunks, chunk)
+					if visible && output.Role == schema.Assistant && chunk.Content != "" && input.EmitOutput != nil {
+						input.EmitOutput(chunk.Content)
+					}
+				}
+				if visible && output.Role == schema.Assistant && len(chunks) > 0 {
+					message, concatErr := schema.ConcatMessages(chunks)
+					if concatErr != nil {
+						return "", fmt.Errorf("concatenate model response: %w", concatErr)
+					}
+					answer = message.Content
+				}
 				continue
 			}
-			if message.Role == schema.Assistant {
+			if !visible {
+				continue
+			}
+			message, err := output.GetMessage()
+			if err == nil && message != nil && message.Role == schema.Assistant {
 				answer = message.Content
 			}
 		}

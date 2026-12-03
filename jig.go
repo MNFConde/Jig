@@ -18,8 +18,9 @@ import (
 )
 
 type Service struct {
-	store *session.Store
-	agent workflow.Agent
+	store   *session.Store
+	agent   workflow.Agent
+	outputs *outputHub
 }
 
 var (
@@ -44,7 +45,7 @@ func open(ctx context.Context, path string, agent workflow.Agent) (*Service, err
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, agent: agent}, nil
+	return &Service{store: store, agent: agent, outputs: newOutputHub()}, nil
 }
 
 func (s *Service) Close() error { return s.store.Close() }
@@ -117,6 +118,19 @@ func (s *Service) Status(ctx context.Context, id string) (session.Session, error
 	return s.store.Status(ctx, id)
 }
 
+// Workflow returns the immutable definition pinned to a session.
+func (s *Service) Workflow(ctx context.Context, id string) (workflow.Definition, error) {
+	state, err := s.store.Status(ctx, id)
+	if err != nil {
+		return workflow.Definition{}, err
+	}
+	definition, err := s.store.ReadSnapshot(ctx, state.WorkflowVersion)
+	if err != nil {
+		return workflow.Definition{}, err
+	}
+	return workflow.Parse(definition)
+}
+
 func (s *Service) Failure(ctx context.Context, id string) (session.Failure, error) {
 	return s.store.Failure(ctx, id)
 }
@@ -138,6 +152,20 @@ func (s *Service) ReadEventBatch(ctx context.Context, id string, after int64) (s
 		return session.Session{}, nil, after, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
 	}
 	return s.store.ReadEventBatch(ctx, id, after)
+}
+
+// SubscribeOutput observes in-flight text for one session. Frames are process-local and never durable.
+func (s *Service) SubscribeOutput(ctx context.Context, sessionID string) (<-chan OutputFrame, func()) {
+	if s.outputs == nil {
+		closed := make(chan OutputFrame)
+		close(closed)
+		return closed, func() {}
+	}
+	return s.outputs.subscribe(ctx, sessionID)
+}
+
+func (s *Service) hasOutputSubscribers(sessionID string) bool {
+	return s.outputs != nil && s.outputs.hasSubscribers(sessionID)
 }
 
 // Advance runs until the next complete plan step or a terminal condition.
@@ -184,7 +212,17 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 			return state, fmt.Errorf("decode checkpoint context: %w", err)
 		}
 	}
-	result, runErr := graph.RunWithPlanContext(ctx, attempt.Checkpoint, attempt.Messages, attempt.MessageSources, contextOverride, agent,
+	operationID, err := newOperationID()
+	if err != nil {
+		return state, fmt.Errorf("create operation ID: %w", err)
+	}
+	var observe func(workflow.OutputDelta)
+	if s.hasOutputSubscribers(id) {
+		observe = func(delta workflow.OutputDelta) {
+			s.outputs.publish(id, OutputFrame{Kind: "output_delta", OperationID: delta.OperationID, NodeID: delta.NodeID, Step: delta.Step, Text: delta.Text})
+		}
+	}
+	result, runErr := graph.RunWithPlanContextObserved(ctx, attempt.Checkpoint, attempt.Messages, attempt.MessageSources, contextOverride, agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {
 			return runAction(ctx, attempt, node, step)
 		}, acceptedPlan, attempt.PlanResponse, attempt.PlanContext,
@@ -194,7 +232,7 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 				stored[i] = session.PlanStep{ID: item.ID, Title: item.Title}
 			}
 			return attempt.SavePlan(ctx, stored, response, planContext)
-		})
+		}, operationID, observe)
 	if runErr != nil {
 		if errors.Is(runErr, workflow.ErrInvalidPlan) {
 			events := make([]session.Event, 0, len(result.Events)+1)
