@@ -13,6 +13,21 @@ go run ./cmd/jig --version
 go build -o bin/jig ./cmd/jig
 ```
 
+## 构建和安装 Linux 发布包
+
+在 Linux 源码目录运行 `make package`。默认生成 `dist/jig-linux-amd64.tar.gz`；可用 `TARGET_ARCH=arm64` 生成 Linux ARM64 包。归档包含 `jig` 和 `web/dist`，不依赖源码树。解压时保留两者的相对位置，并把用户数据库放在安装目录之外；升级时替换程序目录即可保留会话数据。
+
+```sh
+make package
+install_dir="$HOME/.local/opt/jig"
+mkdir -p "$install_dir"
+tar -xzf dist/jig-linux-amd64.tar.gz -C "$install_dir"
+"$install_dir/jig" --version
+"$install_dir/jig" --db "$HOME/.local/share/jig/state.db" editor
+```
+
+从任意当前目录运行时，`jig editor` 会查找二进制旁的 `web/dist`。如果部署时漏掉静态资源，命令会在打开监听端口前报错；将归档中的 `web/dist` 恢复到二进制旁后重新运行即可。也可用 `--assets DIR` 指向资源目录。打包与干净安装的复跑证据见[阶段 7 验收](docs/testing/phase7.md)。
+
 ## 跑一次两步骤工作流
 
 下面的示例用 `jq` 从 JSON 中读取会话 ID。在新建的临时目录中执行验证命令，并把验证次数追加到该目录的 `checks.log`。
