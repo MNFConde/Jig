@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -39,11 +40,44 @@ func TestCommandDarwinGroupSignalFailures(t *testing.T) {
 					t.Fatalf("inventory pid=%d, want %d", pid, leader)
 				}
 				return tc.members, tc.probeErr
-			})
+			}, func() bool { return false })
 			if !errors.Is(err, tc.wantError) {
 				t.Fatalf("group cleanup error = %v, want %v", err, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestCommandDarwinGroupWaitsForExitingDescendant(t *testing.T) {
+	const leader = 100
+	var parent, child unix.KinfoProc
+	parent.Proc.P_pid, parent.Proc.P_stat = leader, 5
+	child.Proc.P_pid, child.Proc.P_stat = 101, 3
+	checks := 0
+	err := resolveDarwinGroupSignal(leader, syscall.EPERM, func(int) ([]unix.KinfoProc, error) {
+		checks++
+		if checks == 2 {
+			child.Proc.P_stat = 5
+		}
+		return []unix.KinfoProc{parent, child}, nil
+	}, func() bool { return checks < 2 })
+	if err != nil || checks != 2 {
+		t.Fatalf("cleanup error = %v, inventory checks = %d", err, checks)
+	}
+}
+
+func TestCommandDarwinGroupReportsPersistentLiveDescendant(t *testing.T) {
+	const leader = 100
+	var parent, child unix.KinfoProc
+	parent.Proc.P_pid, parent.Proc.P_stat = leader, 5
+	child.Proc.P_pid, child.Proc.P_stat = 101, 3
+	checks := 0
+	err := resolveDarwinGroupSignal(leader, syscall.EPERM, func(int) ([]unix.KinfoProc, error) {
+		checks++
+		return []unix.KinfoProc{parent, child}, nil
+	}, func() bool { return checks < 3 })
+	if !errors.Is(err, syscall.EPERM) || !strings.Contains(err.Error(), "101:3") || checks != 3 {
+		t.Fatalf("cleanup error = %v, inventory checks = %d", err, checks)
 	}
 }
 
@@ -80,7 +114,7 @@ func TestCommandDarwinProcessGroupInventory(t *testing.T) {
 		t.Fatalf("leader %d missing from process group", pid)
 	}
 	checkLeader(false)
-	if err := resolveDarwinGroupSignal(pid, syscall.EPERM, list); !errors.Is(err, syscall.EPERM) {
+	if err := resolveDarwinGroupSignal(pid, syscall.EPERM, list, func() bool { return false }); !errors.Is(err, syscall.EPERM) {
 		t.Fatalf("live group permission error = %v", err)
 	}
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
@@ -101,7 +135,7 @@ func TestCommandDarwinProcessGroupInventory(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	checkLeader(true)
-	if err := resolveDarwinGroupSignal(pid, syscall.EPERM, list); err != nil {
+	if err := resolveDarwinGroupSignal(pid, syscall.EPERM, list, func() bool { return false }); err != nil {
 		t.Fatalf("zombie-only group: %v", err)
 	}
 	if err := killCommandGroup(pid); err != nil {
