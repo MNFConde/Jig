@@ -2,4 +2,6 @@
 
 package session
 
-func canonicalDatabaseAlias(path string) (string, error) { return path, nil }
+import "path/filepath"
+
+func canonicalDatabaseAlias(path string) (string, error) { return filepath.EvalSymlinks(path) }

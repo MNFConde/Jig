@@ -714,13 +714,9 @@ func canonicalDatabasePath(path string) (string, error) {
 	if err := file.Close(); err != nil {
 		return "", fmt.Errorf("close database file: %w", err)
 	}
-	canonical, err := filepath.EvalSymlinks(absPath)
+	canonical, err := canonicalDatabaseAlias(filepath.Clean(absPath))
 	if err != nil {
 		return "", fmt.Errorf("canonicalize database path: %w", err)
-	}
-	canonical, err = canonicalDatabaseAlias(filepath.Clean(canonical))
-	if err != nil {
-		return "", fmt.Errorf("resolve database path alias: %w", err)
 	}
 	return filepath.Clean(canonical), nil
 }

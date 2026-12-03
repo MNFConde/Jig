@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
-// Linux keeps the established real-path sidecar location; EvalSymlinks has
-// already resolved symlink aliases before this hook is called.
-func canonicalDatabaseAlias(path string) (string, error) { return path, nil }
+// Linux keeps the established real-path sidecar location by resolving links
+// through the platform hook before the lock directory is derived.
+func canonicalDatabaseAlias(path string) (string, error) { return filepath.EvalSymlinks(path) }
 
 type sessionFile struct {
 	file *os.File
