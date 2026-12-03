@@ -21,6 +21,7 @@ updated: 2026-12-04
 - 在排除 `.git`、本地知识目录和依赖目录的 `/tmp` 原生源码快照中，用 `corepack pnpm@11.25.0 --dir web install --frozen-lockfile --offline --store-dir /tmp/jig-pnpm-store` 安装，再运行 `make check-web PNPM='corepack pnpm@11.25.0'`，TypeScript 检查与 Vite 构建通过。共享挂载不支持 pnpm 所需的符号链接。
 - 在 Linux 上使用 `GOOS=windows GOARCH=amd64 go build -o /tmp/jig-prereq-windows.exe ./cmd/jig` 和 `GOOS=darwin GOARCH=arm64 go build -o /tmp/jig-prereq-macos ./cmd/jig` 交叉构建 CLI，均通过。两个目标的核心、会话、CLI、模型适配、TUI 和 Web 测试包也分别以 `go test -c` 交叉编译；这些仅验证编译，不代表非 Linux 运行时通过。
 - [原生核心矩阵](../../.github/workflows/core.yml)配置 Linux、Windows 和 macOS runner：各系统构建 CLI、检查格式和指定包的 vet，运行会话/工作流/读取/TUI/Web 以及命令、目录身份、远程路径回归；Linux 另运行完整 `make check-go`。该矩阵不替代阶段 7 的实际发布包、跨平台远程 TUI 和 PTY/ConPTY 验收。
+- 命令清理复核后，Unix 先通过 `waitid(WNOWAIT)` 观察但不回收 leader，在 PID 仍被占用时清理进程组，再调用 `Wait`；macOS 适配的 `waitid` 参数和 `WNOWAIT` 行为对照 [Apple XNU 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exit.c)。监测或清理无法确认时保留未完成的动作意图，要求显式确认或重试。Linux 定向测试覆盖清理次序和未知结果，非 Linux 运行时仍待原生矩阵。
 
 Windows 和 macOS 的真实系统锁、目录联接或大小写别名、子进程与终端行为仍待 GitHub Actions 原生运行；前置事项及阶段 7 均保持未通过。远程运行结果必须与具体提交和 runner 对应，不能以交叉编译或工作流配置代替。
 

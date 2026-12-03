@@ -810,8 +810,8 @@ func TestCommandCleansDescendantsAfterParentExit(t *testing.T) {
 	if result.ExitCode != 0 || result.Error != "" {
 		t.Fatalf("parent exit result = %+v", result)
 	}
-	if !result.StdoutTruncated || !result.StderrTruncated {
-		t.Fatalf("inherited pipes should be marked truncated: %+v", result)
+	if result.StdoutTruncated || result.StderrTruncated {
+		t.Fatalf("cleaned descendants should not truncate output: %+v", result)
 	}
 	if _, err := os.Stat(ready); err != nil {
 		t.Fatalf("descendant did not report ready: %v", err)
