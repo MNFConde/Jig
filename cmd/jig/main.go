@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -95,7 +99,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			return err
 		}
 	}
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), tuiCommand(opts.open))
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), editorCommand(opts.open, wrap), tuiCommand(opts.open))
 	cmd, err := root.ExecuteContextC(ctx)
 	if !called && err == nil {
 		return 0
@@ -156,6 +160,141 @@ func serveCommand(open openService, wrap bindAction) *cobra.Command {
 		return response{Status: "stopped"}, nil
 	})
 	return cmd
+}
+
+func editorCommand(open openService, wrap bindAction) *cobra.Command {
+	var address, assets string
+	var noBrowser bool
+	cmd := &cobra.Command{Use: "editor", Short: "Open the local workflow editor", Args: cobra.NoArgs}
+	cmd.Flags().StringVar(&address, "listen", "127.0.0.1:0", "editor HTTP listen address (loopback only)")
+	cmd.Flags().StringVar(&assets, "assets", "", "built editor assets directory (defaults to web/dist beside the project or executable)")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the URL without launching a browser")
+	wrap(cmd, func(ctx context.Context, _ []string) (response, error) {
+		assetDir, err := resolveEditorAssets(assets)
+		if err != nil {
+			return response{}, err
+		}
+		if err := validateEditorListenAddress(address); err != nil {
+			return response{}, err
+		}
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return response{}, fmt.Errorf("listen for editor: %w", err)
+		}
+		if tcp, ok := listener.Addr().(*net.TCPAddr); !ok || !tcp.IP.IsLoopback() {
+			_ = listener.Close()
+			return response{}, fmt.Errorf("%w: editor listener must use a loopback IP address", session.ErrInvalid)
+		}
+		svc, err := open(ctx)
+		if err != nil {
+			_ = listener.Close()
+			return response{}, err
+		}
+		defer svc.Close()
+		editor := web.NewEditor(svc, os.DirFS(assetDir))
+		server := &http.Server{Handler: editor.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+		url := "http://" + listener.Addr().String()
+		fmt.Fprintf(cmd.ErrOrStderr(), "Jig editor: %s (Ctrl+C to stop)\n", url)
+		if !noBrowser {
+			if err := launchEditorBrowser(url); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Could not open browser automatically: %v\n", err)
+			}
+		}
+		runCtx, cancelRun := context.WithCancel(ctx)
+		defer cancelRun()
+		var shutdownOnce sync.Once
+		shutdownServer := func() {
+			shutdownOnce.Do(func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := server.Shutdown(shutdownCtx); err != nil {
+					_ = server.Close()
+				}
+			})
+		}
+		go func() {
+			<-runCtx.Done()
+			shutdownServer()
+		}()
+		idleDone := make(chan struct{})
+		go func() {
+			defer close(idleDone)
+			editor.WaitForIdle(runCtx.Done())
+			if runCtx.Err() == nil {
+				shutdownServer()
+			}
+		}()
+		err = server.Serve(listener)
+		cancelRun()
+		<-idleDone
+		if errors.Is(err, http.ErrServerClosed) {
+			return response{Status: "stopped"}, nil
+		}
+		return response{}, err
+	})
+	return cmd
+}
+
+func validateEditorListenAddress(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: editor listen address must include a loopback host and port: %v", session.ErrInvalid, err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%w: editor listener must use localhost or a loopback IP address", session.ErrInvalid)
+	}
+	return nil
+}
+
+func resolveEditorAssets(explicit string) (string, error) {
+	if explicit != "" {
+		absolute, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(filepath.Join(absolute, "index.html")); err != nil {
+			return "", fmt.Errorf("editor assets %q are unavailable: %w", absolute, err)
+		}
+		return absolute, nil
+	}
+	var candidates []string
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(cwd, "web", "dist"))
+	}
+	if executable, err := os.Executable(); err == nil {
+		dir := filepath.Dir(executable)
+		candidates = append(candidates, filepath.Join(dir, "web", "dist"), filepath.Join(dir, "..", "web", "dist"))
+	}
+	for _, candidate := range candidates {
+		absolute, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(absolute, "index.html")); err == nil {
+			return absolute, nil
+		}
+	}
+	return "", fmt.Errorf("editor assets not found; build the frontend with `pnpm --dir web build` or pass --assets DIR")
+}
+
+func launchEditorBrowser(url string) error {
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		command = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		command = exec.Command("open", url)
+	default:
+		command = exec.Command("xdg-open", url)
+	}
+	if err := command.Start(); err != nil {
+		return err
+	}
+	return command.Process.Release()
 }
 
 func tuiCommand(open openService) *cobra.Command {

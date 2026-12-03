@@ -35,6 +35,7 @@ updated: 2026-12-03
 | [失败与恢复验收](testing/phase3-recovery.md) | 模型与子 Agent 失败、动作确认和显式重试。 |
 | [阶段 4 HTTP 验收](testing/phase4.md) | CLI 与 HTTP 并发推进、SSE 续传及同进程配置发布版本绑定。 |
 | [阶段 5 TUI 验收](testing/phase5.md) | 真实 PTY 输入、模型流式片段、暂停恢复、会话切换及 HTTP 断线续接。 |
+| [阶段 6 浏览器验收](testing/phase6.md) | Chromium 中的可视化编辑、核心校验/发布、多会话版本绑定及临时服务生命周期。 |
 | [执行清单](../todo.todo) | 当前可执行项目步骤。 |
 
 修改时先更新所属文档，再由其他文档链接引用。环境安装与检查命令见 [README](../README.md)。

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"jig/modeladapter"
 	"jig/workflow"
@@ -487,7 +486,8 @@ func TestModelHTTPTimeoutPersistsFailureThenRetryReusesPlan(t *testing.T) {
 			writeMockModelMessage(w, `{"steps":[{"id":"inspect","title":"Inspect"}]}`)
 		default:
 			if calls.Add(1) == 1 {
-				time.Sleep(100 * time.Millisecond)
+				<-r.Context().Done()
+				return
 			}
 			writeMockModelMessage(w, "Reviewed.")
 		}
@@ -499,7 +499,7 @@ func TestModelHTTPTimeoutPersistsFailureThenRetryReusesPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
-	definition := workflow.Definition{SchemaVersion: workflow.GeneratedPlanSchemaVersion, Start: "plan", Model: &workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 20}, Nodes: []workflow.Node{{ID: "plan", Kind: workflow.KindPlan, Prompt: "Plan the task."}, {ID: "split", Kind: workflow.KindSplit, Prompt: "Split the task."}, {ID: "review", Kind: workflow.KindAgent, Prompt: "Review the task."}, {ID: "step_end", Kind: workflow.KindStepEnd}, {ID: "finish", Kind: workflow.KindFinish}}, Edges: []workflow.Edge{{From: "plan", To: "split", When: workflow.WhenNext}, {From: "split", To: "review", When: workflow.WhenNext}, {From: "review", To: "step_end", When: workflow.WhenNext}, {From: "step_end", To: "review", When: workflow.WhenMoreSteps}, {From: "step_end", To: "finish", When: workflow.WhenDone}}}
+	definition := workflow.Definition{SchemaVersion: workflow.GeneratedPlanSchemaVersion, Start: "plan", Model: &workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 1000}, Nodes: []workflow.Node{{ID: "plan", Kind: workflow.KindPlan, Prompt: "Plan the task."}, {ID: "split", Kind: workflow.KindSplit, Prompt: "Split the task."}, {ID: "review", Kind: workflow.KindAgent, Prompt: "Review the task."}, {ID: "step_end", Kind: workflow.KindStepEnd}, {ID: "finish", Kind: workflow.KindFinish}}, Edges: []workflow.Edge{{From: "plan", To: "split", When: workflow.WhenNext}, {From: "split", To: "review", When: workflow.WhenNext}, {From: "review", To: "step_end", When: workflow.WhenNext}, {From: "step_end", To: "review", When: workflow.WhenMoreSteps}, {From: "step_end", To: "finish", When: workflow.WhenDone}}}
 	raw, _ := json.Marshal(definition)
 	if _, err := service.PublishWorkflow(t.Context(), raw); err != nil {
 		t.Fatal(err)

@@ -32,7 +32,18 @@ bin/jig --db "$db" session events --session "$id" --format jsonl
 
 第一次推进返回 `paused`，第二次返回 `completed`。用 `session status --session ID` 查询状态，用最近返回的 `revision` 提交下一次变更。配置格式、稳定的错误码和事件序号见[首版契约](docs/10-contracts.md)。
 
-`make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/testing/phase0.md)。用 `pnpm --dir web run dev` 启动编辑器开发预览，按 Ctrl+C 停止。
+`make check-go` 通过实际 CLI 二进制验证跨进程暂停、恢复、发布版本隔离和命令失败。图和进程故障探针的独立命令见[阶段 0 验证](docs/testing/phase0.md)。
+
+## 启动可视化编辑器
+
+先构建浏览器静态资源，再启动独立的临时编辑服务。服务默认只监听 loopback 随机端口；CLI 会尝试打开浏览器，末页主动关闭后自动回收。按 Ctrl+C 可随时停止。
+
+```sh
+pnpm --dir web build
+go run ./cmd/jig --db ./state.db editor
+```
+
+编辑器需要 `web/dist/index.html` 和同目录构建资源。`jig editor` 会在当前项目目录查找 `web/dist`，也会检查可执行文件旁边的 `web/dist`；使用其他目录时传入 `--assets DIR`。部署独立二进制时可将构建输出复制为二进制同目录的 `web/dist`，或通过 `--assets` 指定绝对路径。启动前找不到构建产物会明确报错，不会启动后台监听器。开发 HMR 可用 `pnpm --dir web run dev`；生命周期和发布验收应使用 `jig editor` 提供的同源临时服务。
 
 ## 启动 HTTP 服务
 
