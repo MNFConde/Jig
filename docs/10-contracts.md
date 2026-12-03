@@ -12,7 +12,7 @@ updated: 2026-12-04
 | 阶段 | 契约范围 | 交付状态与依据 |
 | --- | --- | --- |
 | 2 | JSON 配置、快照发布与绑定、固定响应 Agent、命令执行、步骤后暂停、跨进程恢复、CLI 事件游标 | 已交付。[CLI 验收](testing/phase2.md)、[跨进程用例](../cmd/jig/main_test.go)、[动作结果复用用例](../jig_test.go) |
-| 3 | 模型生成计划、工具与子 Agent、失败后的确认或重试、回退、分叉和压缩 | 已交付。[计划与执行验收](testing/phase3-model.md)、[失败与恢复验收](testing/phase3-recovery.md)、[历史与兼容验收](testing/phase3-legacy.md#阶段-38--新版恢复兼容验收) |
+| 3 | 模型生成计划、工具与子 Agent、失败后的确认或重试、回退、分叉和压缩 | 已交付。[计划与执行验收](testing/phase3-model.md)、[失败与恢复验收](testing/phase3-recovery.md)、[历史与兼容验收](testing/phase3-legacy.md#阶段-38-新版恢复兼容验收) |
 | 4 | HTTP 会话控制、持久事件续传、常驻服务热更新 | 已交付。[阶段 4 验收](testing/phase4.md) |
 | 5 | 交互 TUI、本地/HTTP 会话操作、实时文本流及断线续接 | 已交付；见[阶段 5 验收](testing/phase5.md)。 |
 | 6 | 网页编辑与临时服务回收 | 已交付；见[阶段 6 验收](testing/phase6.md)。 |
