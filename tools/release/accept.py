@@ -168,7 +168,7 @@ def main():
     parser.add_argument("--previous-binary", type=Path, help="native executable from the previously supported build")
     args = parser.parse_args()
     host_os = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}.get(platform.system())
-    host_arch = {"x86_64": "amd64", "AMD64": "amd64", "aarch64": "arm64", "ARM64": "arm64"}.get(platform.machine())
+    host_arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
     if (host_os, host_arch) != (args.platform, args.arch):
         parser.error(f"native evidence requires exact runner match; current runner is {host_os}/{host_arch}")
 

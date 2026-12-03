@@ -23,7 +23,7 @@ def main() -> int:
     args = parser.parse_args()
 
     target_os = args.platform or {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}.get(platform.system())
-    target_arch = args.arch or {"x86_64": "amd64", "AMD64": "amd64", "aarch64": "arm64", "ARM64": "arm64"}.get(platform.machine())
+    target_arch = args.arch or {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
     if not target_os or not target_arch:
         parser.error("unsupported target; provide --platform and --arch")
     if (target_os, target_arch) not in (("linux", "amd64"), ("windows", "amd64"), ("macos", "arm64")):
