@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 45
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,6 +71,7 @@ jobs:
             archive: jig-darwin-arm64.tar.gz
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v6
         with:

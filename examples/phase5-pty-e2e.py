@@ -741,7 +741,7 @@ def main(binary=None):
         if ModelHandler.request_count < 8:
             raise RuntimeError(f"expected streamed model calls, only saw {ModelHandler.request_count}")
         print(f"delayed OpenAI-compatible SSE service handled {ModelHandler.request_count} model calls")
-        print("阶段 5 终端验收通过")
+        print("Phase 5 terminal acceptance passed")
 
 
 if __name__ == "__main__":
@@ -751,5 +751,5 @@ if __name__ == "__main__":
         parser.add_argument("--binary", default=os.environ.get("JIG_BIN"), help="installed Jig binary; default builds ./cmd/jig")
         main(parser.parse_args().binary)
     except Exception as exc:
-        print(f"阶段 5 终端验收失败：{exc}", file=sys.stderr)
+        print(f"Phase 5 terminal acceptance failed: {exc}", file=sys.stderr)
         raise
