@@ -13,6 +13,20 @@ updated: 2026-12-04
 
 阶段 7 已通过：提交 `00cf37990d08aff472e75178618211ce830c6a46` 的三平台发布包、原生 PTY/ConPTY、核心回归及 Windows/macOS 客户端连接真实 Linux 客体均通过。具体环境、覆盖范围与复跑入口见下文；此前 Linux 安装、旧会话恢复和性能复测的证据也保留在下文。真实终端体验的人工抽查按 D-02 留待首版后，WSL 未验收且不作为首版条件。
 
+## 首版用户文档快速上手复验
+
+2026-12-04（Asia/Tokyo）手动运行[文档原文重放 47277572589](https://github.com/MNFConde/Jig/actions/runs/47277572589)，被测文档提交为 `653f278fd1e97e61b7a46878e102670e229581b3`。各作业从[原发布包运行 47241541407](https://github.com/MNFConde/Jig/actions/runs/47241541407)下载相应平台的实际候选归档，提取[用户手册](../guide/README.md)和[根目录 README](../../README.md)中的完整命令块并逐字执行。
+
+| 原生作业 | 实际系统与架构 | 结果 |
+| --- | --- | --- |
+| [Linux](https://github.com/MNFConde/Jig/actions/runs/47277572589/job/144854964308) | Linux `7.0.0-1020-azure`、glibc `2.43`，x86-64 | 手册 CLI 与 README TUI 通过 |
+| [Windows](https://github.com/MNFConde/Jig/actions/runs/47277572589/job/144854964097) | Windows Server 2025 `10.0.26100`，AMD64 | PowerShell 手册 CLI 与 README TUI 通过 |
+| [macOS](https://github.com/MNFConde/Jig/actions/runs/47277572589/job/144854964710) | macOS 26.7.2，arm64 | 手册 CLI 与 README TUI 通过 |
+
+手册命令的工作流校验、发布和会话变更依次得到 `validated`、`published`、`ready`（修订 1）、`paused`（修订 2）和 `completed`（修订 3），并核对各结果属于同一会话和工作流版本。README 命令在实际候选程序上启动 TUI，由 Linux/macOS PTY 或 Windows ConPTY 输入 `/run`、`/continue`，分别观察 `ready`、`paused`、`completed`。Windows 使用项目既有的固定版本 ConPTY 依赖。工作流从公开 GitHub 下载示例；Actions 的产物通过 `gh run download` 取得，未模拟浏览器下载操作。安装目录覆盖提示仅修改说明文字，未改变经过验证的命令块。
+
+在 Debian 13 Linux amd64 本机另使用原始 Linux 包和公开 GitHub 示例，将安装目录与工作目录放入临时目录，复跑手册命令及 README PTY 场景，结果一致。向状态校验器输入错误终态时，校验以非零退出。文档地图和用户手册的本地链接、锚点与 frontmatter 检查通过。真实终端的显示、输入法和快捷键留待首版后抽查。见[自动化盲区](#自动化覆盖与待人工抽查)。
+
 ## 阶段 7 前置本地适配与检查
 
 2026-12-04 在 Linux amd64（内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4`）完成本地适配检查。会话锁、数据库别名、命令进程组或作业对象、受控读取与目录身份的共同目标见[三平台行为契约](../10-contracts.md#阶段-7-前置三平台行为)。
