@@ -8,6 +8,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -21,14 +22,9 @@ import urllib.request
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHUNK_DELAY = 0.45
 
-if os.name == "nt":
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-else:
+if os.name != "nt":
     import fcntl
     import pty
-    import signal
     import struct
     import termios
 
@@ -364,209 +360,119 @@ class UnixPTY:
         os.kill(self.process.pid, signal.SIGWINCH)
 
 
-if os.name == "nt":
-    class COORD(ctypes.Structure):
-        _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+class WindowsConPTY:
+    """Host the native ConPTY backend through the pinned pywinpty wheel."""
 
-    class STARTUPINFO(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
-                    ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
-                    ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD),
-                    ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
-                    ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", wintypes.LPBYTE),
-                    ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
+    def __init__(self, argv, env, cwd, rows=40, columns=140):
+        from winpty import Backend, PTY, WinptyError
 
-    class STARTUPINFOEX(ctypes.Structure):
-        _fields_ = [("StartupInfo", STARTUPINFO), ("lpAttributeList", wintypes.LPVOID)]
+        executable = shutil.which(argv[0], path=env.get("PATH", os.defpath))
+        if executable is None:
+            raise FileNotFoundError(f"ConPTY command not found: {argv[0]}")
+        self.screen = VTScreen(rows, columns)
+        self.output = bytearray()
+        self.error_type = WinptyError
+        # PTY's low-level constructor receives the integer directly; the higher-level
+        # wrapper treats ConPTY's zero value as false and can pick another backend.
+        self.process = PTY(columns, rows, backend=Backend.ConPTY)
+        env_block = "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda item: item[0].upper())) + "\0"
+        kwargs = {"cwd": cwd, "env": env_block}
+        if len(argv) > 1:
+            kwargs["cmdline"] = " " + subprocess.list2cmdline(argv[1:])
+        if not self.process.spawn(executable, **kwargs):
+            raise RuntimeError(f"ConPTY could not start {executable}")
 
-    class PROCESS_INFORMATION(ctypes.Structure):
-        _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
+    def poll(self):
+        return self.process.get_exitstatus()
 
-    class WindowsConPTY:
-        """Native Windows Pseudo Console host; no winpty/pywinpty dependency."""
-        EXTENDED_STARTUPINFO_PRESENT = 0x00080000
-        CREATE_UNICODE_ENVIRONMENT = 0x00000400
-        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
-        WAIT_TIMEOUT = 258
-        INFINITE = 0xFFFFFFFF
+    def wait(self, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            code = self.poll()
+            if code is not None:
+                return code
+            time.sleep(0.05)
+        raise subprocess.TimeoutExpired("ConPTY child", timeout)
 
-        def __init__(self, argv, env, cwd, rows=40, columns=140):
-            self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            self._bind_api()
-            self.rows, self.columns = rows, columns
-            self.screen = VTScreen(rows, columns)
-            self.output = bytearray()
-            self.hpc = wintypes.HANDLE()
-            self.process_info = PROCESS_INFORMATION()
-            in_read, in_write = wintypes.HANDLE(), wintypes.HANDLE()
-            out_read, out_write = wintypes.HANDLE(), wintypes.HANDLE()
-            self._check(self.kernel.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0), "CreatePipe(input)")
-            if not self.kernel.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
-                error = ctypes.get_last_error()
-                self.kernel.CloseHandle(in_read)
-                self.kernel.CloseHandle(in_write)
-                raise OSError(error, "CreatePipe(output) failed")
-            result = self.kernel.CreatePseudoConsole(COORD(columns, rows), in_read, out_write, 0, ctypes.byref(self.hpc))
-            if result < 0:
-                self.kernel.CloseHandle(in_read)
-                self.kernel.CloseHandle(in_write)
-                self.kernel.CloseHandle(out_read)
-                self.kernel.CloseHandle(out_write)
-                raise OSError(result, "CreatePseudoConsole failed")
-            self.input_handle = in_write
-            self.output_fd = msvcrt.open_osfhandle(out_read.value, os.O_RDONLY | os.O_BINARY)
-            attr_initialized = False
-            try:
-                attr_bytes = ctypes.c_size_t()
-                self.kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_bytes))
-                self.attr_storage = ctypes.create_string_buffer(attr_bytes.value)
-                self.attr_list = ctypes.cast(self.attr_storage, wintypes.LPVOID)
-                self._check(self.kernel.InitializeProcThreadAttributeList(self.attr_list, 1, 0, ctypes.byref(attr_bytes)), "InitializeProcThreadAttributeList")
-                attr_initialized = True
-                hpc_value = ctypes.c_void_p(self.hpc.value)
-                self._check(self.kernel.UpdateProcThreadAttribute(self.attr_list, 0, self.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                                                                   hpc_value, ctypes.sizeof(hpc_value), None, None), "UpdateProcThreadAttribute")
-                startup = STARTUPINFOEX()
-                startup.StartupInfo.cb = ctypes.sizeof(startup)
-                startup.lpAttributeList = self.attr_list
-                command = subprocess.list2cmdline(argv)
-                command_line = ctypes.create_unicode_buffer(command)
-                env_block = "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda item: item[0].upper())) + "\0\0"
-                self._check(self.kernel.CreateProcessW(None, command_line, None, None, False,
-                                                       self.EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
-                                                       ctypes.c_wchar_p(env_block), cwd, ctypes.byref(startup), ctypes.byref(self.process_info)), "CreateProcessW")
-                self.kernel.CloseHandle(self.process_info.hThread)
-            finally:
-                if attr_initialized:
-                    self.kernel.DeleteProcThreadAttributeList(self.attr_list)
-                # Microsoft Learn requires freeing the ConPTY-side pipe handles after CreateProcess.
-                self.kernel.CloseHandle(in_read)
-                self.kernel.CloseHandle(out_write)
-
-        def _bind_api(self):
-            k = self.kernel
-            k.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), wintypes.LPVOID, wintypes.DWORD]
-            k.CreatePseudoConsole.argtypes = [COORD, wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-            k.InitializeProcThreadAttributeList.argtypes = [wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t)]
-            k.UpdateProcThreadAttribute.argtypes = [wintypes.LPVOID, wintypes.DWORD, ctypes.c_size_t, wintypes.LPVOID, ctypes.c_size_t, wintypes.LPVOID, ctypes.POINTER(ctypes.c_size_t)]
-            k.CreateProcessW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.LPVOID, wintypes.LPVOID, wintypes.BOOL, wintypes.DWORD, wintypes.LPVOID, wintypes.LPCWSTR, ctypes.POINTER(STARTUPINFOEX), ctypes.POINTER(PROCESS_INFORMATION)]
-            k.CreateProcessW.restype = wintypes.BOOL
-            k.CloseHandle.argtypes = [wintypes.HANDLE]
-            k.CloseHandle.restype = wintypes.BOOL
-            k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-            k.TerminateProcess.restype = wintypes.BOOL
-            k.ClosePseudoConsole.restype = None
-            k.ClosePseudoConsole.argtypes = [wintypes.HANDLE]
-            k.CreatePseudoConsole.restype = ctypes.c_long
-            k.ResizePseudoConsole.restype = ctypes.c_long
-            k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-            k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-            k.WriteFile.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-            k.PeekNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-            k.ResizePseudoConsole.argtypes = [wintypes.HANDLE, COORD]
-
-        @staticmethod
-        def _check(ok, operation):
-            if not ok:
-                raise OSError(ctypes.get_last_error(), f"{operation} failed")
-
-        def poll(self):
-            result = self.kernel.WaitForSingleObject(self.process_info.hProcess, 0)
-            return None if result == self.WAIT_TIMEOUT else self.exit_code()
-
-        def exit_code(self):
-            code = wintypes.DWORD()
-            self._check(self.kernel.GetExitCodeProcess(self.process_info.hProcess, ctypes.byref(code)), "GetExitCodeProcess")
-            return code.value
-
-        def wait(self, timeout=None):
-            millis = self.INFINITE if timeout is None else int(timeout * 1000)
-            result = self.kernel.WaitForSingleObject(self.process_info.hProcess, millis)
-            if result == self.WAIT_TIMEOUT:
-                raise subprocess.TimeoutExpired("ConPTY child", timeout)
-            return self.exit_code()
-
-        def terminate(self):
-            self.kernel.TerminateProcess(self.process_info.hProcess, 1)
-
-        def drain(self, until, timeout, description, since=0):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if until in self.screen.text():
-                    return
-                data = self.read_ready(0.1)
-                if data:
-                    self.output.extend(data)
-                    self.screen.feed(data)
-                elif self.poll() is not None:
+    def drain(self, until, timeout, description, since=0):
+        deadline = time.monotonic() + timeout
+        exited_at = None
+        while time.monotonic() < deadline:
+            if until in self.screen.text():
+                return
+            data = self.read_ready(0.1)
+            if data:
+                self.output.extend(data)
+                self.screen.feed(data)
+                exited_at = None
+            elif self.poll() is not None:
+                if exited_at is None:
+                    exited_at = time.monotonic()
+                elif time.monotonic() - exited_at >= 1:
                     raise RuntimeError(f"TUI exited while waiting for {description}; exit={self.poll()}; output={self.text()[-5000:]}")
-            raise RuntimeError(f"timed out waiting for {description} ({until!r}); screen={self.screen.text()[-2500:]}; output={self.text()[-2500:]}")
+        raise RuntimeError(f"timed out waiting for {description} ({until!r}); screen={self.screen.text()[-2500:]}; output={self.text()[-2500:]}")
 
-        def capture_until_exit(self, timeout=10):
-            deadline = time.monotonic() + timeout
-            exited_at = None
-            while time.monotonic() < deadline:
-                data = self.read_ready(0.1)
-                if data:
-                    self.output.extend(data)
-                    self.screen.feed(data)
-                    exited_at = None
-                    continue
+    def capture_until_exit(self, timeout=10):
+        deadline = time.monotonic() + timeout
+        exited_at = None
+        while time.monotonic() < deadline:
+            data = self.read_ready(0.1)
+            if data:
+                self.output.extend(data)
+                self.screen.feed(data)
+                exited_at = None
+                continue
+            if self.poll() is not None:
+                if exited_at is None:
+                    exited_at = time.monotonic()
+                elif time.monotonic() - exited_at >= 1:
+                    return self.poll()
+        raise TimeoutError(f"ConPTY child did not exit; output={self.text()[-1000:]}")
+
+    def text(self):
+        raw = self.output.decode("utf-8", errors="replace")
+        return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+
+    def assert_absent(self, text, description):
+        if text in self.text():
+            raise RuntimeError(f"{description} appeared too early: {text}")
+
+    def send(self, text):
+        self.process.write(text)
+
+    def resize(self, rows, columns):
+        self.screen.rows, self.screen.columns = rows, columns
+        self.screen.clear()
+        self.process.set_size(columns, rows)
+
+    def read_ready(self, timeout=0.1):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                data = self.process.read(blocking=False)
+            except self.error_type:
                 if self.poll() is not None:
-                    if exited_at is None:
-                        exited_at = time.monotonic()
-                    elif time.monotonic() - exited_at >= 0.25:
-                        return self.poll()
-            raise TimeoutError(f"ConPTY child did not exit; output={self.text()[-1000:]}")
+                    return b""
+                raise
+            if data:
+                return data.encode("utf-8")
+            time.sleep(0.01)
+        return b""
 
-        def text(self):
-            raw = self.output.decode("utf-8", errors="replace")
-            return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
-
-        def assert_absent(self, text, description):
-            if text in self.text():
-                raise RuntimeError(f"{description} appeared too early: {text}")
-
-        def send(self, text):
-            data = text.encode("utf-8")
-            buffer = ctypes.create_string_buffer(data)
-            written = wintypes.DWORD()
-            self._check(self.kernel.WriteFile(self.input_handle, buffer, len(data), ctypes.byref(written), None), "WriteFile")
-
-        def resize(self, rows, columns):
-            self.rows, self.columns = rows, columns
-            self.screen.rows, self.screen.columns = rows, columns
-            self.screen.clear()
-            result = self.kernel.ResizePseudoConsole(self.hpc, COORD(columns, rows))
-            if result < 0:
-                raise OSError(result, "ResizePseudoConsole failed")
-
-        def read_ready(self, timeout=0.1):
-            deadline = time.monotonic() + timeout
-            handle = msvcrt.get_osfhandle(self.output_fd)
-            while time.monotonic() < deadline:
-                available = wintypes.DWORD()
-                if not self.kernel.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
-                    if self.poll() is not None:
-                        return b""
-                    raise OSError(ctypes.get_last_error(), "PeekNamedPipe failed while ConPTY child was running")
-                if available.value:
-                    return os.read(self.output_fd, min(available.value, 65536))
-                time.sleep(0.01)
-            return b""
-
-        def close(self):
-            if self.poll() is None:
+    def close(self):
+        if self.poll() is None:
+            try:
                 self.send("\x03")
-                try:
-                    self.wait(5)
-                except subprocess.TimeoutExpired:
-                    self.terminate()
+                self.wait(5)
+            except (self.error_type, subprocess.TimeoutExpired):
+                if self.poll() is None:
+                    try:
+                        os.kill(self.process.pid, signal.SIGTERM)
+                    except OSError:
+                        if self.poll() is None:
+                            raise
                     self.wait(3)
-            os.close(self.output_fd)
-            self.kernel.CloseHandle(self.input_handle)
-            self.kernel.ClosePseudoConsole(self.hpc)
-            self.kernel.CloseHandle(self.process_info.hProcess)
+        self.process = None
 
 
 class Terminal:

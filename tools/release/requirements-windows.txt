@@ -1,0 +1,2 @@
+# Native ConPTY host for the release acceptance scripts (Python 3.13, Windows x64).
+pywinpty==3.1.2

@@ -85,6 +85,9 @@ jobs:
         with:
           name: linux-guest
           path: guest
+      - name: Install Windows ConPTY test dependency
+        if: runner.os == 'Windows'
+        run: python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt
       - name: Print runner and build native candidate
         shell: bash
         run: |

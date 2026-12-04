@@ -87,6 +87,8 @@ Linux 客体构建入口为 `bash tools/release-guest/build.sh dist/jig-linux-am
 
 自动验收框架在独立临时目录解压实际归档并运行程序，使用单独数据库与工作目录；受控模型服务用于重复触发流式响应和失败，QEMU 客体运行真实 Linux 服务。发布包检查核对两进程同修订争用、命令副作用、未知结果提示及显式重试、程序替换和旧会话版本绑定；平台锁、进程清理、受控读取及目录身份另由[前置核心矩阵](#阶段-7-前置三平台原生矩阵)覆盖。终端脚本通过实际 PTY/ConPTY 发送输入，检查模型分片、会话切换、窗口变化、失败恢复和 HTTP 续接；跨系统路径以客体命令的持久结果核对。这些是测试设计与已覆盖范围，最终是否通过仍以对应原生作业为准。
 
+Windows 终端测试使用 [pywinpty 3.1.2](https://pypi.org/project/pywinpty/3.1.2/) 的原生 ConPTY 后端，版本固定于 `tools/release/requirements-windows.txt`；两条原生工作流在 Python 3.13 下安装对应的预编译 wheel。手工复跑时先执行 `python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt`。脚本明确指定 ConPTY，并在完整交互前分别检查 `cmd.exe` 和候选 Jig 的终端输出，避免将启动或适配器故障误判为应用交互回归。此前 `709866a` 的 Windows 原生作业中 CLI 安装和升级通过，但原 ctypes 适配器连 `cmd.exe` 也无法捕获输出；替换后的结果仍须等待 Windows 原生复验。
+
 自动检查使用简化的终端屏幕解析器和受控的英文输入、模型服务，不能判断真实终端的字体、颜色、复杂转义序列与布局，也不能替代中文输入法、系统快捷键、复制粘贴及辅助技术的人工体验。上述场景按 D-02 留待首版后在三个系统的实际终端抽查；真实外部模型服务的可用性也不由这些受控模型测试证明。
 
 # 阶段 7 验收证据（Linux）

@@ -48,6 +48,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: Install Windows ConPTY test dependency
+        if: runner.os == 'Windows'
+        run: python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt
       - uses: actions/setup-node@v6
         if: runner.os == 'Linux'
         with:
@@ -74,7 +77,7 @@ jobs:
         run: python -c "import shutil; shutil.unpack_archive('dist/${{ matrix.archive }}', 'candidate-install')"
       - name: Exercise the installed TUI in a native terminal
         run: |
-          python -m unittest examples/test_phase5_vt.py
+          python -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py
           python examples/phase5-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
       - name: Recover a phase 2 session with the installed Linux package
         if: runner.os == 'Linux'
