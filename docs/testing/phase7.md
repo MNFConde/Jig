@@ -73,6 +73,14 @@ $session = & "$install\jig.exe" --db $db session create --workdir (Get-Location)
 
 远程路径的跨平台验收必须由 Windows 和 macOS 的实际 TUI 连接真实 Linux Jig 服务并创建新会话，以 Linux 数据库和路径核对服务端工作目录；同系统模拟 HTTP 或静态检查请求不足以证明这一点。自动终端测试必须作用于解压安装的程序，使用 Unix PTY 或 Windows ConPTY，并记录窗口变化、会话操作、流式片段、失败与恢复和断线续接的实际范围。测试中的本地模型服务用于可控流式及故障注入，不代替 Jig 后端。
 
+### 跨系统自动验收
+
+按[决策 D-05](../decisions.md#d-05-跨系统终端验收使用隔离-linux-客体)，[跨系统工作流](../../.github/workflows/mixed-os-acceptance.yml)先从实际 Linux 归档构造启动内核、BusyBox 和真实 Jig 服务的 QEMU 客体，并用 Linux 客户端验证客体可工作；随后 Windows/macOS 原生 runner 各自解压候选程序，使用 ConPTY/PTY 连接该客体的 loopback 端口转发。每个平台分别测试省略 `--workdir` 和指定相对目录 `remote-sub`，从持久 `command` 事件检查客体中 `uname -s` 为 `Linux`，工作目录分别为 `/jig-ci` 和 `/jig-ci/remote-sub`。客户进程的当前目录是独立临时目录，不能用其路径冒充服务端路径。
+
+Linux 客体构建入口为 `bash tools/release-guest/build.sh dist/jig-linux-amd64.tar.gz guest`；它要求静态 Linux 候选包、可用的 Linux 内核及相应模块、`busybox-static`、`cpio`、`zstd` 和创建临时 console 节点的权限。运行入口为 `python tools/release-guest/remote.py --archive CANDIDATE --guest guest`；Windows 上另用 `--qemu` 指向 `qemu-system-x86_64.exe`。脚本会终止临时虚拟机并清理客户端安装目录。QEMU 转发仅绑定宿主 loopback；客体是测试辅助，不对外发布，也不替代真实 Windows/macOS 客户端及原生终端。
+
+本地已用 Linux 6.12.118 客体、QEMU 10.0.13 和 Linux PTY 客户端验证客体链路及两种路径。该试验使用按发布构建方式生成的静态 Jig 测试归档，不能作为 Windows/macOS 跨系统通过证据；完整工作流的原生结果尚待执行。
+
 # 阶段 7 验收证据（Linux）
 
 ## 2026-12-04 前置通过后复核
@@ -83,7 +91,7 @@ $session = & "$install\jig.exe" --db $db session create --workdir (Get-Location)
 
 在 Linux amd64 原生临时文件系统，从 `2d7016a` 的产品源码和新增的候选打包/验收脚本构建 `jig-linux-amd64.tar.gz`，将归档解压到源码树外并运行包验收；工作目录、数据库与安装目录均为临时目录。通过项目实际 `make package` 构建，pnpm 11.25.0 使用本地冻结依赖存储，Go 1.27.4 构建时设 `GOFLAGS=-buildvcs=false` 以避免沙箱临时目录的 VCS 占位。编辑器资源缺失报错、恢复后的 loopback 首页和静态资源、跨进程推进、同修订并发、未知命令结果的显式重试、数据库路径及程序替换后恢复均通过；先前程序输入为 `2d7016a` 的独立本机构建（其产品代码与 `96ce118` 相同），先前会话与原版本绑定，命令副作用共两次。此本机结果不代替 Actions 三平台实际候选包、阶段 2 会话由候选包恢复或跨系统终端验收。
 
-真实 Linux PTY 的自动化脚本已本地复跑：安装程序入口、本地输入、模型流、会话切换、窗口缩小后恢复、暂停继续、HTTP 临时帧断线续接，以及模型故障后的查询、显式重试与再次推进均通过；使用受控本地模型服务，不代表外部模型供应商验收。Windows ConPTY 和 macOS PTY 均等待原生 runner。
+真实 Linux PTY 的自动化脚本已本地复跑：安装程序入口、本地输入、模型流、会话切换、窗口缩小后恢复、暂停继续、HTTP 临时帧断线续接，以及模型故障后的查询、显式重试与再次推进均通过；使用受控本地模型服务，不代表外部模型供应商验收。macOS 的[原生作业 144723699228](https://github.com/MNFConde/Jig/actions/runs/47238498592/job/144723699228)在提交 `1afc3c8` 上通过候选包 CLI 安装、升级与 PTY；Windows 的首轮候选包 CLI 安装与升级通过，但 ConPTY 无输出，修复后的原生复验尚在进行。这些单次结果不替代最终提交的完整矩阵。
 
 日期：2026-12-03（Asia/Tokyo）
 

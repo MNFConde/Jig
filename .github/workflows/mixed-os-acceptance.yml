@@ -1,0 +1,112 @@
+name: Cross-system TUI acceptance
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-guest:
+    name: Build and verify Linux guest
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build the actual Linux release archive
+        env:
+          PNPM: corepack pnpm@11.25.0
+        run: |
+          corepack enable
+          python tools/release/package.py --platform linux --arch amd64 --output dist
+      - name: Install guest kernel and emulator
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-generic busybox-static qemu-system-x86 cpio zstd
+          qemu-system-x86_64 --version
+      - name: Build guest and verify with a Linux native client
+        run: |
+          bash tools/release-guest/build.sh dist/jig-linux-amd64.tar.gz guest
+          cat guest/build-info.txt
+          python tools/release-guest/remote.py --archive dist/jig-linux-amd64.tar.gz --guest guest
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-guest
+          path: guest/
+          if-no-files-found: error
+
+  desktop:
+    name: Remote TUI (${{ matrix.os }})
+    needs: linux-guest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            arch: amd64
+            archive: jig-windows-amd64.zip
+          - os: macos-latest
+            platform: macos
+            arch: arm64
+            archive: jig-darwin-arm64.tar.gz
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-guest
+          path: guest
+      - name: Print runner and build native candidate
+        shell: bash
+        run: |
+          python -c 'import platform; print(platform.platform(), platform.machine(), platform.python_version())'
+          python tools/release/package.py --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}' --output dist
+      - name: Install QEMU on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install qemu
+          qemu-system-x86_64 --version
+      - name: Install QEMU on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install qemu --version=2026.8.11 --no-progress --yes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & 'C:\Program Files\qemu\qemu-system-x86_64.exe' --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify macOS client against Linux guest
+        if: runner.os == 'macOS'
+        run: python tools/release-guest/remote.py --archive 'dist/${{ matrix.archive }}' --guest guest
+      - name: Verify Windows client against Linux guest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tools/release-guest/remote.py --archive 'dist/${{ matrix.archive }}' --guest guest --qemu 'C:\Program Files\qemu\qemu-system-x86_64.exe'
