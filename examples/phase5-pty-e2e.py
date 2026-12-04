@@ -367,9 +367,6 @@ if os.name == "nt":
     class COORD(ctypes.Structure):
         _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
 
-    class SECURITY_ATTRIBUTES(ctypes.Structure):
-        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", wintypes.LPVOID), ("bInheritHandle", wintypes.BOOL)]
-
     class STARTUPINFO(ctypes.Structure):
         _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
                     ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
@@ -400,43 +397,54 @@ if os.name == "nt":
             self.output = bytearray()
             self.hpc = wintypes.HANDLE()
             self.process_info = PROCESS_INFORMATION()
-            attrs = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
             in_read, in_write = wintypes.HANDLE(), wintypes.HANDLE()
             out_read, out_write = wintypes.HANDLE(), wintypes.HANDLE()
-            self._check(self.kernel.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), ctypes.byref(attrs), 0), "CreatePipe(input)")
-            self._check(self.kernel.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), ctypes.byref(attrs), 0), "CreatePipe(output)")
-            try:
-                result = self.kernel.CreatePseudoConsole(COORD(columns, rows), in_read, out_write, 0, ctypes.byref(self.hpc))
-                if result < 0:
-                    raise OSError(result, "CreatePseudoConsole failed")
-            finally:
+            self._check(self.kernel.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0), "CreatePipe(input)")
+            if not self.kernel.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
+                error = ctypes.get_last_error()
                 self.kernel.CloseHandle(in_read)
+                self.kernel.CloseHandle(in_write)
+                raise OSError(error, "CreatePipe(output) failed")
+            result = self.kernel.CreatePseudoConsole(COORD(columns, rows), in_read, out_write, 0, ctypes.byref(self.hpc))
+            if result < 0:
+                self.kernel.CloseHandle(in_read)
+                self.kernel.CloseHandle(in_write)
+                self.kernel.CloseHandle(out_read)
                 self.kernel.CloseHandle(out_write)
+                raise OSError(result, "CreatePseudoConsole failed")
             self.input_handle = in_write
             self.output_fd = msvcrt.open_osfhandle(out_read.value, os.O_RDONLY | os.O_BINARY)
-            attr_bytes = ctypes.c_size_t()
-            self.kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_bytes))
-            self.attr_storage = ctypes.create_string_buffer(attr_bytes.value)
-            self.attr_list = ctypes.cast(self.attr_storage, wintypes.LPVOID)
-            self._check(self.kernel.InitializeProcThreadAttributeList(self.attr_list, 1, 0, ctypes.byref(attr_bytes)), "InitializeProcThreadAttributeList")
-            hpc_value = ctypes.c_void_p(self.hpc.value)
-            self._check(self.kernel.UpdateProcThreadAttribute(self.attr_list, 0, self.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                                                               hpc_value, ctypes.sizeof(hpc_value), None, None), "UpdateProcThreadAttribute")
-            startup = STARTUPINFOEX()
-            startup.StartupInfo.cb = ctypes.sizeof(startup)
-            startup.lpAttributeList = self.attr_list
-            command = subprocess.list2cmdline(argv)
-            command_line = ctypes.create_unicode_buffer(command)
-            env_block = "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda item: item[0].upper())) + "\0\0"
-            self._check(self.kernel.CreateProcessW(None, command_line, None, None, False,
-                                                   self.EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
-                                                   ctypes.c_wchar_p(env_block), cwd, ctypes.byref(startup), ctypes.byref(self.process_info)), "CreateProcessW")
-            self.kernel.DeleteProcThreadAttributeList(self.attr_list)
-            self.kernel.CloseHandle(self.process_info.hThread)
+            attr_initialized = False
+            try:
+                attr_bytes = ctypes.c_size_t()
+                self.kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_bytes))
+                self.attr_storage = ctypes.create_string_buffer(attr_bytes.value)
+                self.attr_list = ctypes.cast(self.attr_storage, wintypes.LPVOID)
+                self._check(self.kernel.InitializeProcThreadAttributeList(self.attr_list, 1, 0, ctypes.byref(attr_bytes)), "InitializeProcThreadAttributeList")
+                attr_initialized = True
+                hpc_value = ctypes.c_void_p(self.hpc.value)
+                self._check(self.kernel.UpdateProcThreadAttribute(self.attr_list, 0, self.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                                                   hpc_value, ctypes.sizeof(hpc_value), None, None), "UpdateProcThreadAttribute")
+                startup = STARTUPINFOEX()
+                startup.StartupInfo.cb = ctypes.sizeof(startup)
+                startup.lpAttributeList = self.attr_list
+                command = subprocess.list2cmdline(argv)
+                command_line = ctypes.create_unicode_buffer(command)
+                env_block = "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda item: item[0].upper())) + "\0\0"
+                self._check(self.kernel.CreateProcessW(None, command_line, None, None, False,
+                                                       self.EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
+                                                       ctypes.c_wchar_p(env_block), cwd, ctypes.byref(startup), ctypes.byref(self.process_info)), "CreateProcessW")
+                self.kernel.CloseHandle(self.process_info.hThread)
+            finally:
+                if attr_initialized:
+                    self.kernel.DeleteProcThreadAttributeList(self.attr_list)
+                # Microsoft Learn requires freeing the ConPTY-side pipe handles after CreateProcess.
+                self.kernel.CloseHandle(in_read)
+                self.kernel.CloseHandle(out_write)
 
         def _bind_api(self):
             k = self.kernel
-            k.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(SECURITY_ATTRIBUTES), wintypes.DWORD]
+            k.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), wintypes.LPVOID, wintypes.DWORD]
             k.CreatePseudoConsole.argtypes = [COORD, wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
             k.InitializeProcThreadAttributeList.argtypes = [wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t)]
             k.UpdateProcThreadAttribute.argtypes = [wintypes.LPVOID, wintypes.DWORD, ctypes.c_size_t, wintypes.LPVOID, ctypes.c_size_t, wintypes.LPVOID, ctypes.POINTER(ctypes.c_size_t)]
@@ -485,13 +493,30 @@ if os.name == "nt":
             while time.monotonic() < deadline:
                 if until in self.screen.text():
                     return
-                if self.poll() is not None:
-                    raise RuntimeError(f"TUI exited while waiting for {description}; exit={self.poll()}; output={self.text()[-5000:]}")
                 data = self.read_ready(0.1)
                 if data:
                     self.output.extend(data)
                     self.screen.feed(data)
+                elif self.poll() is not None:
+                    raise RuntimeError(f"TUI exited while waiting for {description}; exit={self.poll()}; output={self.text()[-5000:]}")
             raise RuntimeError(f"timed out waiting for {description} ({until!r}); screen={self.screen.text()[-2500:]}; output={self.text()[-2500:]}")
+
+        def capture_until_exit(self, timeout=10):
+            deadline = time.monotonic() + timeout
+            exited_at = None
+            while time.monotonic() < deadline:
+                data = self.read_ready(0.1)
+                if data:
+                    self.output.extend(data)
+                    self.screen.feed(data)
+                    exited_at = None
+                    continue
+                if self.poll() is not None:
+                    if exited_at is None:
+                        exited_at = time.monotonic()
+                    elif time.monotonic() - exited_at >= 0.25:
+                        return self.poll()
+            raise TimeoutError(f"ConPTY child did not exit; output={self.text()[-1000:]}")
 
         def text(self):
             raw = self.output.decode("utf-8", errors="replace")
@@ -550,6 +575,32 @@ class Terminal:
             globals()["msvcrt"] = msvcrt
             return WindowsConPTY(argv, env, cwd, rows, columns)
         return UnixPTY(argv, env, cwd, rows, columns)
+
+
+def windows_conpty_diagnostics(binary, cwd):
+    if os.name != "nt":
+        return
+    console = WindowsConPTY(["cmd.exe", "/d", "/c", "echo", "JIG_CONPTY_ECHO_SMOKE"], os.environ.copy(), cwd)
+    try:
+        exit_code = console.capture_until_exit()
+        console_text = console.text()
+        if exit_code != 0 or "JIG_CONPTY_ECHO_SMOKE" not in console_text:
+            raise RuntimeError(f"ConPTY cmd.exe echo smoke failed: exit={exit_code}, output={console_text!r}")
+    finally:
+        console.close()
+
+    jig = WindowsConPTY([binary, "--version"], os.environ.copy(), cwd)
+    try:
+        exit_code = jig.capture_until_exit()
+        jig_text = jig.text().strip()
+        if exit_code != 0 or not jig_text:
+            raise RuntimeError(
+                "ConPTY cmd.exe echo succeeded, but jig --version produced no usable output: "
+                f"exit={exit_code}, output={jig_text!r}"
+            )
+    finally:
+        jig.close()
+    print(f"Windows ConPTY diagnostic: cmd.exe echo and jig --version emitted output ({jig_text.strip()!r})")
 
 
 def run_cli(binary, db, *args, env=None):
@@ -757,6 +808,7 @@ def main(binary=None):
         binary = os.path.abspath(binary)
         if not os.path.isfile(binary):
             raise FileNotFoundError(f"Jig binary does not exist: {binary}")
+        windows_conpty_diagnostics(binary, temp)
         model_port = free_port()
         ModelHandler.request_count = 0
         model = http.server.ThreadingHTTPServer(("127.0.0.1", model_port), ModelHandler)
