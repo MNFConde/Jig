@@ -23,6 +23,7 @@ CHUNK_DELAY = 0.45
 
 if os.name == "nt":
     import ctypes
+    import msvcrt
     from ctypes import wintypes
 else:
     import fcntl
@@ -571,8 +572,6 @@ if os.name == "nt":
 class Terminal:
     def __new__(cls, argv, env, cwd, rows=40, columns=140):
         if os.name == "nt":
-            import msvcrt
-            globals()["msvcrt"] = msvcrt
             return WindowsConPTY(argv, env, cwd, rows, columns)
         return UnixPTY(argv, env, cwd, rows, columns)
 
