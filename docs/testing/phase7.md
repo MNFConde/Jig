@@ -11,7 +11,7 @@ updated: 2026-12-04
 
 ## 当前状态
 
-阶段 7 前置的三平台架构适配和原生核心矩阵已通过，具体结果见下文。此前 Linux 安装、旧会话恢复和性能复测的证据也保留在下文；三平台发布包、PTY/ConPTY 和跨平台远程 TUI 的交付验收尚未完成，阶段 7 尚未通过。须按新通过条件复核既有 Linux 证据和其余平台；真实 WSL 验收仍未执行，但不再阻塞首版。
+阶段 7 已通过：提交 `00cf37990d08aff472e75178618211ce830c6a46` 的三平台发布包、原生 PTY/ConPTY、核心回归及 Windows/macOS 客户端连接真实 Linux 客体均通过。具体环境、覆盖范围与复跑入口见下文；此前 Linux 安装、旧会话恢复和性能复测的证据也保留在下文。真实终端体验的人工抽查按 D-02 留待首版后，WSL 未验收且不作为首版条件。
 
 ## 阶段 7 前置本地适配与检查
 
@@ -48,7 +48,7 @@ updated: 2026-12-04
 
 ### 候选交付组合
 
-以下为拟验收组合，不代表已通过，也不外推到更早版本或其他架构。系统版本列示当前原生 runner 的实测版本；运行发布包验收后才可作为经过验证的支持范围。候选包供验收使用，不自动创建正式版本或标签。格式选择见[决策 D-04](../decisions.md#d-04-首版候选发布包与自动验收)。
+以下组合已在对应原生 runner 上通过候选包验收，不外推到更早版本或其他架构。系统版本是实际验收环境，并非对其他版本的兼容性证明。候选包供验收使用，不自动创建正式版本或标签。格式选择见[决策 D-04](../decisions.md#d-04-首版候选发布包与自动验收)。
 
 | 系统及拟验证版本 | CPU | 包格式与内容 | 默认数据库 |
 | --- | --- | --- | --- |
@@ -73,21 +73,33 @@ $session = & "$install\jig.exe" --db $db session create --workdir (Get-Location)
 
 远程路径的跨平台验收必须由 Windows 和 macOS 的实际 TUI 连接真实 Linux Jig 服务并创建新会话，以 Linux 数据库和路径核对服务端工作目录；同系统模拟 HTTP 或静态检查请求不足以证明这一点。自动终端测试必须作用于解压安装的程序，使用 Unix PTY 或 Windows ConPTY，并记录窗口变化、会话操作、流式片段、失败与恢复和断线续接的实际范围。测试中的本地模型服务用于可控流式及故障注入，不代替 Jig 后端。
 
+### 三平台原生发布包结果
+
+2026-12-04（Asia/Tokyo）对提交 `00cf379` 的[发布包矩阵 47241541407](https://github.com/MNFConde/Jig/actions/runs/47241541407)运行三个原生作业，候选归档的干净安装、跨进程及同修订争用、未知动作显式重试、安装替换、旧版程序暂停会话升级恢复和原生终端交互均通过。Linux 另以候选归档恢复阶段 2 会话并检查编辑器资源。Windows 原生 ConPTY 的 `cmd.exe`、候选程序输出探针及交互场景均通过。三平台[核心回归 47241558992](https://github.com/MNFConde/Jig/actions/runs/47241558992)同样全部通过。远程终端的结果见[跨系统自动验收](#跨系统自动验收)。各作业使用 Go 1.27.4，Python 为 Linux 3.13.18、Windows/macOS 3.13.17。
+
+| 原生候选包作业 | 环境与架构 | 验收结果 |
+| --- | --- | --- |
+| [Linux](https://github.com/MNFConde/Jig/actions/runs/47241541407/job/144733780569) | Ubuntu 26.04.1 LTS，内核 `7.0.0-1020-azure`，amd64 | 归档、CLI、升级恢复、Unix PTY、编辑器资源及阶段 2 会话恢复通过 |
+| [Windows](https://github.com/MNFConde/Jig/actions/runs/47241541407/job/144733781106) | Windows Server 2025 `10.0.26100`，amd64 | ZIP、CLI、升级恢复与原生 ConPTY 交互通过 |
+| [macOS](https://github.com/MNFConde/Jig/actions/runs/47241541407/job/144733781101) | macOS 26.7.2，arm64 | 归档、CLI、升级恢复与 Unix PTY 交互通过 |
+
+同提交核心回归作业：[Linux](https://github.com/MNFConde/Jig/actions/runs/47241558992/job/144733827343)、[Windows](https://github.com/MNFConde/Jig/actions/runs/47241558992/job/144733827374)、[macOS](https://github.com/MNFConde/Jig/actions/runs/47241558992/job/144733826912)。上述记录只证明列出的具体 runner 和架构，不外推其他系统版本或 CPU。
+
 ### 跨系统自动验收
 
 按[决策 D-05](../decisions.md#d-05-跨系统终端验收使用隔离-linux-客体)，[跨系统工作流](../../.github/workflows/mixed-os-acceptance.yml)先从实际 Linux 归档构造启动内核、BusyBox 和真实 Jig 服务的 QEMU 客体，并用 Linux 客户端验证客体可工作；随后 Windows/macOS 原生 runner 各自解压候选程序，使用 ConPTY/PTY 连接该客体的 loopback 端口转发。每个平台分别测试省略 `--workdir` 和指定相对目录 `remote-sub`，从持久 `command` 事件检查客体中 `uname -s` 为 `Linux`，工作目录分别为 `/jig-ci` 和 `/jig-ci/remote-sub`。客户进程的当前目录是独立临时目录，不能用其路径冒充服务端路径。
 
 Linux 客体构建入口为 `bash tools/release-guest/build.sh dist/jig-linux-amd64.tar.gz guest`；它要求静态 Linux 候选包、可用的 Linux 内核及相应模块、`busybox-static`、`cpio`、`zstd` 和创建临时 console 节点的权限。运行入口为 `python tools/release-guest/remote.py --archive CANDIDATE --guest guest`；Windows 上另用 `--qemu` 指向 `qemu-system-x86_64.exe`。脚本会终止临时虚拟机并清理客户端安装目录。QEMU 转发仅绑定宿主 loopback；客体是测试辅助，不对外发布，也不替代真实 Windows/macOS 客户端及原生终端。
 
-本地已用 Linux 6.12.118 客体、QEMU 10.0.13 和 Linux PTY 客户端验证客体链路及两种路径。该试验使用按发布构建方式生成的静态 Jig 测试归档，不能作为 Windows/macOS 跨系统通过证据；完整工作流的原生结果尚待执行。
+本地已用 Linux 6.12.118 客体、QEMU 10.0.13 和 Linux PTY 客户端验证客体链路及两种路径。该试验使用按发布构建方式生成的静态 Jig 测试归档，不能作为 Windows/macOS 跨系统通过证据。提交 `00cf379` 的[跨系统工作流 47241550078](https://github.com/MNFConde/Jig/actions/runs/47241550078)中，[Linux 客体构建和本机客户端自验作业 144733801591](https://github.com/MNFConde/Jig/actions/runs/47241550078/job/144733801591)、[Windows 原生客户端作业 144738383438](https://github.com/MNFConde/Jig/actions/runs/47241550078/job/144738383438)及 [macOS 原生客户端作业 144738383476](https://github.com/MNFConde/Jig/actions/runs/47241550078/job/144738383476)均通过。构建作业使用 Linux `7.0.0-44-generic` 客体和 QEMU 10.2.1；Windows Server 2025 amd64 运行 QEMU 11.1.0，macOS 26.7.2 arm64 运行 QEMU 11.1.3。两个实际终端客户端均连接 Linux 客体，持久命令事件核对了 `Linux` 及省略、相对路径分别解析为 `/jig-ci`、`/jig-ci/remote-sub`。
 
-2026-12-04 在 Linux 原生临时源码副本复跑提交 `6688561` 的 README `make check`：使用 pnpm 11.25.0 的冻结离线依赖存储，`gofmt`、`go vet ./...`、`go test ./...`、TypeScript 检查和 Vite 构建均通过。测试目录和副本随后清理；Vite 的 React Flow `use client` 提示未影响构建。后续 `709866a` 只调整 Windows 终端测试脚本的导入，未修改 Go 或网页产品代码。
+2026-12-04 在 Linux 原生临时源码副本复跑提交 `95bc90d` 的 README `make check`：使用 pnpm 11.25.0 的冻结离线依赖存储，`gofmt`、`go vet ./...`、`go test ./...`、TypeScript 检查和 Vite 构建均通过。测试目录和副本随后清理；Vite 的 React Flow `use client` 提示未影响构建。后续 `00cf379` 仅修改验收脚本输出、工作流环境及测试记录，没有修改 Go 或网页产品代码。
 
 ### 自动化覆盖与待人工抽查
 
 自动验收框架在独立临时目录解压实际归档并运行程序，使用单独数据库与工作目录；受控模型服务用于重复触发流式响应和失败，QEMU 客体运行真实 Linux 服务。发布包检查核对两进程同修订争用、命令副作用、未知结果提示及显式重试、程序替换和旧会话版本绑定；平台锁、进程清理、受控读取及目录身份另由[前置核心矩阵](#阶段-7-前置三平台原生矩阵)覆盖。终端脚本通过实际 PTY/ConPTY 发送输入，检查模型分片、会话切换、窗口变化、失败恢复和 HTTP 续接；跨系统路径以客体命令的持久结果核对。这些是测试设计与已覆盖范围，最终是否通过仍以对应原生作业为准。
 
-Windows 终端测试使用 [pywinpty 3.1.2](https://pypi.org/project/pywinpty/3.1.2/) 的原生 ConPTY 后端，版本固定于 `tools/release/requirements-windows.txt`；两条原生工作流在 Python 3.13 下安装对应的预编译 wheel。手工复跑时先执行 `python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt`。脚本明确指定 ConPTY，并在完整交互前分别检查 `cmd.exe` 和候选 Jig 的终端输出，避免将启动或适配器故障误判为应用交互回归。会话切回检查同时要求目标状态出现在操作后的新输出和当前屏幕，避免旧画面造成假通过。`95bc90d` 的 [Windows 原生作业 144731032426](https://github.com/MNFConde/Jig/actions/runs/47240636810/job/144731032426)已通过两项输出探针和本地、HTTP、重试全部交互场景，但最后中文成功提示写入 cp1252 标准输出时报编码错误，作业未通过。CI 显式使用 UTF-8，成功及失败提示改为 ASCII；完整作业仍须重新通过。
+Windows 终端测试使用 [pywinpty 3.1.2](https://pypi.org/project/pywinpty/3.1.2/) 的原生 ConPTY 后端，版本固定于 `tools/release/requirements-windows.txt`；两条原生工作流在 Python 3.13 下安装对应的预编译 wheel。手工复跑时先执行 `python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt`。脚本明确指定 ConPTY，并在完整交互前分别检查 `cmd.exe` 和候选 Jig 的终端输出，避免将启动或适配器故障误判为应用交互回归。会话切回检查同时要求目标状态出现在操作后的新输出和当前屏幕，避免旧画面造成假通过。`95bc90d` 的 [Windows 原生作业 144731032426](https://github.com/MNFConde/Jig/actions/runs/47240636810/job/144731032426)通过两项输出探针和本地、HTTP、重试全部交互场景，但最后中文成功提示写入 cp1252 标准输出时报编码错误，作业未通过。CI 随后显式使用 UTF-8，成功及失败提示改为 ASCII；`00cf379` 的 Windows 完整发布包作业已通过。
 
 自动检查使用简化的终端屏幕解析器和受控的英文输入、模型服务，不能判断真实终端的字体、颜色、复杂转义序列与布局，也不能替代中文输入法、系统快捷键、复制粘贴及辅助技术的人工体验。上述场景按 D-02 留待首版后在三个系统的实际终端抽查；真实外部模型服务的可用性也不由这些受控模型测试证明。
 
@@ -101,7 +113,7 @@ Windows 终端测试使用 [pywinpty 3.1.2](https://pypi.org/project/pywinpty/3.
 
 在 Linux amd64 原生临时文件系统，从 `2d7016a` 的产品源码和新增的候选打包/验收脚本构建 `jig-linux-amd64.tar.gz`，将归档解压到源码树外并运行包验收；工作目录、数据库与安装目录均为临时目录。通过项目实际 `make package` 构建，pnpm 11.25.0 使用本地冻结依赖存储，Go 1.27.4 构建时设 `GOFLAGS=-buildvcs=false` 以避免沙箱临时目录的 VCS 占位。编辑器资源缺失报错、恢复后的 loopback 首页和静态资源、跨进程推进、同修订并发、未知命令结果的显式重试、数据库路径及程序替换后恢复均通过；先前程序输入为 `2d7016a` 的独立本机构建（其产品代码与 `96ce118` 相同），先前会话与原版本绑定，命令副作用共两次。此本机结果不代替 Actions 三平台实际候选包、阶段 2 会话由候选包恢复或跨系统终端验收。
 
-真实 Linux PTY 的自动化脚本已本地复跑：安装程序入口、本地输入、模型流、会话切换、窗口缩小后恢复、暂停继续、HTTP 临时帧断线续接，以及模型故障后的查询、显式重试与再次推进均通过；使用受控本地模型服务，不代表外部模型供应商验收。macOS 的[原生作业 144723699228](https://github.com/MNFConde/Jig/actions/runs/47238498592/job/144723699228)在提交 `1afc3c8` 上通过候选包 CLI 安装、升级与 PTY；Windows 的首轮候选包 CLI 安装与升级通过，但 ConPTY 无输出，修复后的原生复验尚在进行。这些单次结果不替代最终提交的完整矩阵。
+真实 Linux PTY 的自动化脚本已本地复跑：安装程序入口、本地输入、模型流、会话切换、窗口缩小后恢复、暂停继续、HTTP 临时帧断线续接，以及模型故障后的查询、显式重试与再次推进均通过；使用受控本地模型服务，不代表外部模型供应商验收。macOS 的[原生作业 144723699228](https://github.com/MNFConde/Jig/actions/runs/47238498592/job/144723699228)在提交 `1afc3c8` 上通过候选包 CLI 安装、升级与 PTY；Windows 首轮候选包 CLI 安装与升级通过，但原 ConPTY 适配器无输出。替换适配器后的最终三平台结果见[原生发布包结果](#三平台原生发布包结果)。
 
 日期：2026-12-03（Asia/Tokyo）
 
