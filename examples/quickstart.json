@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "start": "plan",
+  "steps": ["Inspect", "Summarize"],
+  "nodes": [
+    {"id": "plan", "kind": "plan", "prompt": "Plan the request."},
+    {"id": "split", "kind": "split", "prompt": "Split the plan into steps."},
+    {"id": "work", "kind": "agent", "prompt": "Work on the current step."},
+    {"id": "step_end", "kind": "step_end"},
+    {"id": "finish", "kind": "finish"}
+  ],
+  "edges": [
+    {"from": "plan", "to": "split", "when": "next"},
+    {"from": "split", "to": "work", "when": "next"},
+    {"from": "work", "to": "step_end", "when": "next"},
+    {"from": "step_end", "to": "work", "when": "more_steps"},
+    {"from": "step_end", "to": "finish", "when": "done"}
+  ]
+}

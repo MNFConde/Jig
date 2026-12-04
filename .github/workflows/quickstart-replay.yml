@@ -1,0 +1,124 @@
+name: Replay candidate quickstart
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Actions run containing the three candidate artifacts
+        required: true
+        default: '47241541407'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  quickstart:
+    name: Documented quickstart (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: candidate-linux-amd64
+          - os: windows-latest
+            artifact: candidate-windows-amd64
+          - os: macos-latest
+            artifact: candidate-macos-arm64
+    env:
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Windows ConPTY dependency
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m pip install --only-binary=:all: -r tools/release/requirements-windows.txt
+      - name: Download original candidate and extract documented commands
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+        run: |
+          gh run download "$CANDIDATE_RUN" --repo MNFConde/Jig --name '${{ matrix.artifact }}' --dir quickstart-package
+          python - <<'PY'
+          from pathlib import Path
+          import shutil
+          guide = Path('docs/guide/README.md').read_text(encoding='utf-8')
+          readme = Path('README.md').read_text(encoding='utf-8')
+          artifacts = list(Path('quickstart-package').iterdir())
+          assert len(artifacts) == 1 and artifacts[0].is_file(), artifacts
+          installed = Path('quickstart-package/installed')
+          shutil.unpack_archive(str(artifacts[0]), str(installed))
+          for source, marker, language, destination in (
+              (guide, 'quickstart-unix', 'sh', Path('quickstart-package/quickstart.sh')),
+              (guide, 'quickstart-windows', 'powershell', Path('quickstart-package/quickstart.ps1')),
+              (readme, 'readme-unix', 'sh', installed / 'readme.sh'),
+              (readme, 'readme-windows', 'powershell', installed / 'readme.ps1'),
+          ):
+              start = f'<!-- {marker} -->\n```{language}\n'
+              assert source.count(start) == 1, f'expected one {marker} block'
+              remainder = source.split(start, 1)[1]
+              assert '\n```' in remainder, f'unclosed {marker} block'
+              body = remainder.split('\n```', 1)[0]
+              assert body, f'empty {marker} block'
+              destination.write_text(body + '\n', encoding='utf-8')
+          PY
+      - name: Run documented Unix commands
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd quickstart-package
+          bash -euo pipefail quickstart.sh | tee results.txt
+      - name: Run documented PowerShell commands
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location quickstart-package
+          & .\quickstart.ps1 | Tee-Object -FilePath results.txt
+      - name: Verify the documented state transitions
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import platform
+          from pathlib import Path
+          lines = Path('quickstart-package/results.txt').read_text(encoding='utf-8-sig').splitlines()
+          results = [json.loads(line) for line in lines if line.startswith('{')]
+          assert [item['status'] for item in results] == ['validated', 'published', 'ready', 'paused', 'completed'], results
+          assert [item['revision'] for item in results[2:]] == [1, 2, 3], results
+          assert len({item['session_id'] for item in results[2:]}) == 1, results
+          assert len({item['workflow_version'] for item in results}) == 1, results
+          print('Quickstart passed on', platform.platform(), platform.machine())
+          PY
+      - name: Run README commands and TUI in a native terminal
+        shell: bash
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          root = Path.cwd()
+          spec = importlib.util.spec_from_file_location('jig_terminal', root / 'examples/phase5-pty-e2e.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          argv = ['pwsh', '-NoLogo', '-NoProfile', '-File', 'readme.ps1'] if os.name == 'nt' else ['bash', '-euo', 'pipefail', 'readme.sh']
+          terminal = module.Terminal(argv, os.environ.copy(), str(root / 'quickstart-package/installed'))
+          try:
+              terminal.drain('  ·  ready', 40, 'README new session')
+              terminal.send('/run\r')
+              terminal.drain('  ·  paused', 40, 'README first step')
+              terminal.send('/continue\r')
+              terminal.drain('  ·  completed', 40, 'README resumed step')
+          finally:
+              terminal.close()
+          print('README commands and TUI passed')
+          PY

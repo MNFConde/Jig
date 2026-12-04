@@ -1,0 +1,150 @@
+---
+type: guide
+status: active
+summary: "Jig 三平台候选包的安装、上手、工作流和恢复指南"
+updated: 2026-12-04
+---
+
+# Jig 用户手册
+
+Jig 用工作流组织 Agent 的规划、步骤执行和验证，CLI 每次调用完成一项操作，TUI 提供交互界面。会话、工作流版本和检查点保存在本地 SQLite 数据库中。
+
+## 支持范围与获取候选包
+
+首版交付 CLI 和 TUI；HTTP 后端与网页编辑器的首版交付范围为 Linux。已验证的候选包及原生运行环境如下，具体覆盖和人工抽查边界见[阶段 7 验收](../testing/phase7.md)：
+
+| 系统 | 候选包 | 原生验收环境 |
+| --- | --- | --- |
+| Linux amd64 | `jig-linux-amd64.tar.gz`，包含程序和网页资源 | Ubuntu 26.04.1 LTS amd64 |
+| Windows amd64 | `jig-windows-amd64.zip`，包含 `jig.exe` | Windows Server 2025 `10.0.26100` amd64，CI |
+| macOS arm64 | `jig-darwin-arm64.tar.gz`，包含 `jig` | macOS 26.7.2 arm64 |
+
+这些结果只覆盖所列系统与架构。候选包来自提交 `00cf379` 的 [GitHub Actions 运行](https://github.com/MNFConde/Jig/actions/runs/47241541407)：登录 GitHub，在页面的 Artifacts 下载分别名为 `candidate-linux-amd64`、`candidate-windows-amd64`、`candidate-macos-arm64` 的文件，先解开下载的外层 ZIP，得到表中的归档。Actions 产物可能到期；仓库尚无本流程创建的正式 Release 或标签。需要从源码构建时见[开发检查](../../README.md#开发检查)。
+
+下面示例从归档所在目录执行。快速上手使用确定性的固定响应 Agent，不需要模型服务，也不会执行外部命令；示例工作流从仓库下载，需能访问 GitHub。演示数据库位于临时目录，系统可能清理它。长期使用时为数据库和工作目录选择持久位置，并放在安装目录之外。
+
+## Linux 与 macOS 快速上手
+
+在终端运行，自动按系统选择已下载的归档。需要系统自带的 `tar`、`sed` 和 `curl`。
+
+<!-- quickstart-unix -->
+```sh
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64) archive=jig-linux-amd64.tar.gz ;;
+  Darwin:arm64) archive=jig-darwin-arm64.tar.gz ;;
+  *) echo 'No verified candidate for this system' >&2; exit 1 ;;
+esac
+install_dir="$HOME/.local/opt/jig"
+mkdir -p "$install_dir"
+tar -xzf "$archive" -C "$install_dir"
+work=$(mktemp -d "${TMPDIR:-/tmp}/jig-quickstart.XXXXXX")
+db="$work/state.db"
+curl -fsSL https://raw.githubusercontent.com/MNFConde/Jig/main/examples/quickstart.json -o "$work/quickstart.json"
+"$install_dir/jig" --version
+"$install_dir/jig" --db "$db" workflow validate "$work/quickstart.json"
+"$install_dir/jig" --db "$db" workflow publish "$work/quickstart.json"
+session=$("$install_dir/jig" --db "$db" session create --workdir "$work")
+id=$(printf '%s\n' "$session" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
+printf 'Session: %s\nDatabase: %s\n' "$id" "$db"
+"$install_dir/jig" --db "$db" session add --session "$id" --revision 0 --text 'Run the example'
+"$install_dir/jig" --db "$db" session step --session "$id" --revision 1
+"$install_dir/jig" --db "$db" session resume --session "$id" --revision 2
+```
+
+## Windows PowerShell 快速上手
+
+在 PowerShell 中从 ZIP 所在目录运行。示例将程序安装到当前用户的 `%LOCALAPPDATA%\Jig`。
+
+<!-- quickstart-windows -->
+```powershell
+$install = Join-Path $env:LOCALAPPDATA 'Jig'
+New-Item -ItemType Directory -Force -Path $install | Out-Null
+Expand-Archive .\jig-windows-amd64.zip -DestinationPath $install -Force
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ("jig-quickstart-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+$db = Join-Path $work 'state.db'
+$workflow = Join-Path $work 'quickstart.json'
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/MNFConde/Jig/main/examples/quickstart.json' -OutFile $workflow
+& "$install\jig.exe" --version
+& "$install\jig.exe" --db $db workflow validate $workflow
+& "$install\jig.exe" --db $db workflow publish $workflow
+$session = & "$install\jig.exe" --db $db session create --workdir $work | ConvertFrom-Json
+$id = $session.session_id
+Write-Output "Session: $id`nDatabase: $db"
+& "$install\jig.exe" --db $db session add --session $id --revision 0 --text 'Run the example'
+& "$install\jig.exe" --db $db session step --session $id --revision 1
+& "$install\jig.exe" --db $db session resume --session $id --revision 2
+```
+
+两种方式中，追加消息后修订为 `1`，首次推进返回 `paused`、修订 `2`，继续后返回 `completed`、修订 `3`。每次执行命令都是独立进程。结果中的 `session_id`、`revision`、`checkpoint_id` 和 `workflow_version` 可用于查询和恢复；演示中打印的数据库路径与会话 ID 应一起保存。
+
+## 使用交互 TUI
+
+在完成上述快速上手的同一终端中，启动新会话：
+
+```sh
+"$install_dir/jig" --db "$db" tui --workdir "$work"
+```
+
+Windows PowerShell 使用：
+
+```powershell
+& "$install\jig.exe" --db $db tui --workdir $work
+```
+
+输入普通文字并按 Enter 追加消息；输入 `/run` 推进一步，看到 `paused` 后输入 `/continue`，最后应看到 `completed`。`/new` 新建会话，`/switch SESSION_ID` 切换已有会话，`/failure` 查看失败及恢复选项，`/help` 查看命令，Ctrl+C 退出。也可将 `--workdir` 换成 `--session SESSION_ID` 打开已有会话。
+
+界面显示会话、工作流版本、状态和只读流程图。模型生成期间的文本片段是临时显示，成功提交后的持久事件才是恢复依据。事件流断线后会按持久游标续接；如果推进请求断线，先查状态和事件，再决定下一步，界面不会盲目重发推进。
+
+## 工作流与模型
+
+工作流是版本化 JSON，先用 `workflow validate FILE` 检查，再用 `workflow publish FILE` 发布。发布失败不会替换当前活跃版本；新建会话绑定当时活跃的版本，已有会话继续使用原版本。上面的[快速示例](../../examples/quickstart.json)使用 v1 的固定两步；原有的[命令节点示例](../../examples/two-step.json)在工作目录调用 `sh`，Windows 使用它之前须自行准备可用的 shell 或改为本机命令。
+
+要连接 OpenAI 兼容模型，使用 v2 工作流的 `model` 配置，提供模型名和服务 `base_url`，按需用 `api_key_env` 指向保存凭据的环境变量。凭据值不写入工作流文件；模型配置、工具与边界见[模型适配设计](../11-model-adapter.md)。[模型工作流示例](../../examples/model-two-step.json)及[模型验收步骤](../testing/phase3-model.md)说明本地服务、工具调用和产物核对；模型服务地址和凭据需按自己的环境调整。
+
+命令节点直接执行配置中的 `argv`，不会自动套用 shell，命令从会话绑定的工作目录运行。运行前应检查工作流中的命令、工作目录和可能产生的文件变更。各节点、连线和配置格式见[首版契约](../10-contracts.md#配置格式)。
+
+## 会话状态与恢复
+
+以下命令中的 `jig` 表示安装的可执行文件；Windows PowerShell 可用 `& "$install\jig.exe"`。将 `DB`、`SESSION_ID`、`CURRENT_REVISION` 等替换为实际值。
+
+```text
+jig --db DB session status --session SESSION_ID
+jig --db DB session events --session SESSION_ID --format jsonl
+jig --db DB session failure --session SESSION_ID
+```
+
+每次会话变更都要使用最新 `revision`；遇到 `conflict` 先重新读取状态，再判断是否执行。`paused` 表示一个完整步骤已提交，可用 `session resume --session SESSION_ID --revision CURRENT_REVISION` 继续。也可退出 TUI，之后用相同数据库和会话 ID 重新打开。
+
+失败时查看 `session failure` 返回的诊断与 `failure.recovery`。模型或只读工具等可恢复失败可以显式执行 `session retry --session SESSION_ID --revision CURRENT_REVISION`，再用返回的新修订执行 `session resume`。如果显示 `pending_confirmation`，先核实外部动作是否已经发生：结果已知时，用 `session confirm --session SESSION_ID --revision CURRENT_REVISION --action ACTION_KEY --result RESULT.json` 记录真实结果；确认需要重跑时，使用 `session retry --session SESSION_ID --revision CURRENT_REVISION --action ACTION_KEY` 授权一次重试。确认或重试只更新状态，不会自动推进；再用返回的新修订继续。`RESULT.json` 的格式见[失败与恢复契约](../10-contracts.md#阶段-3-失败与恢复)。按 `on_failure: stop` 结束的命令失败是终态，不可用上述重试恢复。
+
+历史检查点的查询、回退与分叉见[会话历史](../12-session-history.md)，上下文摘要与来源查询见[上下文压缩](../12-context-compression.md)。检查点不会撤销工作目录中已经发生的外部副作用。
+
+## Linux 网页编辑器与 HTTP 后端
+
+Linux 归档中的 `web/dist` 必须保留在 `jig` 旁边的相对位置。使用与 CLI 相同的数据库启动临时编辑器：
+
+```sh
+"$install_dir/jig" --db "$db" editor
+```
+
+命令默认只在本机 loopback 随机端口监听，尝试打开浏览器。可在网页编辑图或 JSON、校验并发布；最后一个页面主动关闭后服务会回收，也可按 Ctrl+C 停止。资源缺失时恢复归档的 `web/dist`，或传入 `--assets DIR`。网页开发时可在源码目录运行 `pnpm --dir web run dev`；交付时使用打包的同源编辑服务。独立后端另行启动和停止：
+
+```sh
+"$install_dir/jig" --db "$db" serve
+```
+
+后端默认地址为 `127.0.0.1:8080`，Ctrl+C 停止。在另一个终端可用 `curl -fsS http://127.0.0.1:8080/healthz` 检查服务。TUI 可用 `jig tui --server http://127.0.0.1:8080 --workdir /path/on/linux` 连接；跨机器连接可将 Linux 服务的 loopback 端口经 SSH 转发到客户端本机。远程新会话的 `--workdir` 按 Linux 服务端路径解释；省略时采用服务端启动目录。非 loopback 暴露不属于首版承诺。HTTP 路由、JSON 调用与事件续传见[HTTP 服务契约](../10-contracts.md#阶段-4-http-服务)。
+
+## 升级与常见问题
+
+升级前停止正在使用该安装目录的 Jig 进程，备份数据库和会话工作目录，再将新归档解压到独立的新程序目录，保持 Linux `jig` 与 `web/dist` 的相对位置。切换到新程序后使用原来的 `--db` 路径及会话 ID 查询、恢复；不要把数据库放进待替换的程序目录。已保存会话继续绑定原工作流版本。三平台候选包的安装替换和旧会话恢复证据见[阶段 7 验收](../testing/phase7.md#三平台原生发布包结果)。
+
+- `not_found` 或没有活跃工作流：检查 `--db` 是否指向原数据库、会话 ID 是否正确，创建新会话前先发布工作流。
+- `conflict`：另一操作已使用该修订或持有推进锁。先查最新状态、事件和失败信息，再以最新修订决定是否操作。
+- `pending_confirmation`：动作结果未知；按上面的确认或显式重试流程处理，避免误重跑已有副作用。
+- 找不到编辑器资源：确认使用 Linux 包且 `web/dist` 与程序相邻，或通过 `--assets` 指向资源；恢复资源后重新启动。
+- 模型请求失败：检查模型服务、地址和凭据环境变量，再查询失败诊断并按可用恢复操作处理。默认固定响应示例不依赖模型。
+- 默认数据库位置为 `$XDG_DATA_HOME/jig/state.db`，未设置时为用户主目录下 `.local/share/jig/state.db`；Windows 同样按 `XDG_DATA_HOME` 或用户主目录解析。所有平台均可显式传 `--db PATH`。数据库应使用具有本机锁和文件身份语义的文件系统。
+
+更完整的命令、退出码与事件格式见[首版契约](../10-contracts.md#事件与集成-cli)；项目文档从[文档地图](../README.md)进入。
