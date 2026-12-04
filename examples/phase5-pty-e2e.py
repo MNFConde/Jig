@@ -293,6 +293,16 @@ class VTScreen:
                 self.cells[self.row][column] = " "
 
 
+def screen_matches(screen, output, expected, since):
+    if expected not in screen.text():
+        return False
+    if not since:
+        return True
+    recent = output[since:].decode("utf-8", errors="replace")
+    recent = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", recent)
+    return expected in recent
+
+
 class UnixPTY:
     def __init__(self, argv, env, cwd, rows=40, columns=140):
         self.master, slave = pty.openpty()
@@ -306,9 +316,8 @@ class UnixPTY:
 
     def drain(self, until, timeout, description, since=0):
         deadline = time.monotonic() + timeout
-        needle = until.encode()
         while time.monotonic() < deadline:
-            if needle.decode() in self.screen.text():
+            if screen_matches(self.screen, self.output, until, since):
                 return
             if self.poll() is not None:
                 raise RuntimeError(f"TUI exited while waiting for {description}; exit={self.poll()}; output={self.text()[-5000:]}")
@@ -398,7 +407,7 @@ class WindowsConPTY:
         deadline = time.monotonic() + timeout
         exited_at = None
         while time.monotonic() < deadline:
-            if until in self.screen.text():
+            if screen_matches(self.screen, self.output, until, since):
                 return
             data = self.read_ready(0.1)
             if data:
