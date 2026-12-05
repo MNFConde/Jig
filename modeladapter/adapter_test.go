@@ -1,6 +1,7 @@
 package modeladapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
 	"jig/workflow"
 )
 
@@ -172,6 +174,111 @@ func TestForDefinitionWithoutModelUsesFixedAgent(t *testing.T) {
 	}
 }
 
+func TestForDefinitionWithModelReportsMissingCredential(t *testing.T) {
+	t.Setenv("JIG_TEST_EMPTY_MODEL_KEY", "")
+	_, err := ForDefinition(context.Background(), &workflow.ModelConfig{
+		Model: "mock-model", BaseURL: "http://127.0.0.1:1/v1", APIKeyEnv: "JIG_TEST_EMPTY_MODEL_KEY",
+	}, t.TempDir())
+	if err == nil || err.Error() != `model credential environment variable "JIG_TEST_EMPTY_MODEL_KEY" is empty` {
+		t.Fatalf("missing credential error = %v", err)
+	}
+}
+
+func TestNewAgentConfigurationDefaultsAndValidation(t *testing.T) {
+	t.Run("zero timeout uses default", func(t *testing.T) {
+		_, err := NewAgent(nil, workflow.ModelConfig{
+			Model: "mock-model", BaseURL: "http://127.0.0.1:1/v1",
+		}, t.TempDir())
+		if err != nil {
+			t.Fatalf("construct agent with default timeout: %v", err)
+		}
+	})
+
+	t.Run("negative timeout is rejected", func(t *testing.T) {
+		_, err := NewAgent(context.Background(), workflow.ModelConfig{
+			Model: "mock-model", BaseURL: "http://127.0.0.1:1/v1", TimeoutMS: -1,
+		}, t.TempDir())
+		if err == nil || err.Error() != "model timeout_ms must be positive" {
+			t.Fatalf("negative timeout error = %v", err)
+		}
+	})
+}
+
+func TestMakeRequestIncludesWorkflowContext(t *testing.T) {
+	request := makeRequest(workflow.AgentInput{
+		NodeID: "review", Kind: workflow.KindAgent, Prompt: "Check the patch", Step: 2,
+		StepID: "review-2", StepTitle: "Review implementation",
+		Plan:       []workflow.PlanStep{{ID: "review-2", Title: "Review implementation"}},
+		Messages:   []string{"First note", "Second note"},
+		TestResult: &workflow.CommandResult{ExitCode: 1, Stderr: "failure details"},
+	})
+	want := "Node: review\nKind: agent\n" +
+		"Step ID: review-2\nStep: 2\nTitle: Review implementation\n" +
+		"Stage instructions:\nCheck the patch\n" +
+		`Accepted plan: [{"id":"review-2","title":"Review implementation"}]` + "\n" +
+		"Prior workflow context:\nFirst note\n---\nSecond note\n" +
+		"Command result:\n{\"exit_code\":1,\"stdout\":\"\",\"stderr\":\"failure details\",\"stdout_truncated\":false,\"stderr_truncated\":false}\n"
+	if request != want {
+		t.Fatalf("request:\n%s\nwant:\n%s", request, want)
+	}
+}
+
+func TestObservedToolDelegatesMetadataAndSuccessfulCall(t *testing.T) {
+	info := &schema.ToolInfo{Name: "test_tool"}
+	observed := observedTool{delegate: stubInvokableTool{info: info, result: "done"}, name: "test_tool"}
+	gotInfo, err := observed.Info(context.Background())
+	if err != nil || gotInfo != info {
+		t.Fatalf("Info() = %p, %v; want %p, nil", gotInfo, err, info)
+	}
+	got, err := observed.InvokableRun(context.Background(), `{}`)
+	if err != nil || got != "done" {
+		t.Fatalf("InvokableRun() = %q, %v; want %q, nil", got, err, "done")
+	}
+}
+
+func TestObservedToolSanitizesSpecialistFailure(t *testing.T) {
+	const secret = "sensitive-specialist-response"
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	observed := observedTool{delegate: stubInvokableTool{err: errors.New(secret)}, name: "jig_review_specialist"}
+	_, err := observed.InvokableRun(context.Background(), `{}`)
+	if !errors.Is(err, ErrSpecialist) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("specialist error was not classified and sanitized: %v", err)
+	}
+	if strings.Contains(logs.String(), secret) || !strings.Contains(logs.String(), "specialist_failed") {
+		t.Fatalf("specialist log was not sanitized or classified: %s", logs.String())
+	}
+}
+
+func TestLogObservationUsesStableFailureMetadata(t *testing.T) {
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	logObservation(workflow.AgentInput{
+		NodeID: "review", StepID: "step-3", Prompt: "prompt-secret",
+	}, 1500*time.Millisecond, "error", "tool_failed")
+	if !strings.Contains(logs.String(), "node_id=review") || !strings.Contains(logs.String(), "step_id=step-3") || !strings.Contains(logs.String(), "error_code=tool_failed") {
+		t.Fatalf("observation omitted stable metadata: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "prompt-secret") {
+		t.Fatalf("observation included prompt content: %s", logs.String())
+	}
+}
+
+type stubInvokableTool struct {
+	info   *schema.ToolInfo
+	result string
+	err    error
+}
+
+func (s stubInvokableTool) Info(context.Context) (*schema.ToolInfo, error) { return s.info, nil }
+func (s stubInvokableTool) InvokableRun(context.Context, string, ...tool.Option) (string, error) {
+	return s.result, s.err
+}
+
 func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
@@ -200,6 +307,58 @@ func TestReadToolRejectsEscapeAndSpecialFiles(t *testing.T) {
 			t.Fatalf("symlink escape was accepted: %v", err)
 		}
 	})
+}
+
+func TestReadToolReadsTextAndEnforcesRegularFileAndSizeLimits(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const text = "read-only source content"
+	if err := os.WriteFile(filepath.Join(dir, "nested", "notes.txt"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "at-limit.txt"), bytes.Repeat([]byte("y"), maxReadBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "too-large.txt"), bytes.Repeat([]byte("x"), maxReadBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	baseTool, err := readFileTool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := baseTool.(tool.InvokableTool)
+	output, err := reader.InvokableRun(context.Background(), `{"path":"nested/notes.txt"}`)
+	if err != nil {
+		t.Fatalf("read regular file: %v", err)
+	}
+	var result readOutput
+	if err := json.Unmarshal([]byte(output), &result); err != nil || result.Content != text {
+		t.Fatalf("read result = %q, error=%v", output, err)
+	}
+	output, err = reader.InvokableRun(context.Background(), `{"path":"at-limit.txt"}`)
+	if err != nil {
+		t.Fatalf("read exactly %d bytes: %v", maxReadBytes, err)
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil || len(result.Content) != maxReadBytes {
+		t.Fatalf("exact-limit result length = %d, error=%v", len(result.Content), err)
+	}
+	for _, path := range []string{"nested", "too-large.txt"} {
+		if _, err := reader.InvokableRun(context.Background(), fmt.Sprintf(`{"path":%q}`, path)); !errors.Is(err, ErrReadTool) {
+			t.Errorf("expected %q to be rejected with ErrReadTool, got %v", path, err)
+		}
+	}
+}
+
+func TestReadToolReportsUnavailableWorkingDirectory(t *testing.T) {
+	baseTool, err := readFileTool(filepath.Join(t.TempDir(), "missing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baseTool.(tool.InvokableTool).InvokableRun(context.Background(), `{"path":"notes.txt"}`); !errors.Is(err, ErrReadTool) {
+		t.Fatalf("missing working directory error = %v", err)
+	}
 }
 
 func writeToolCall(t *testing.T, w http.ResponseWriter, name, args string) {

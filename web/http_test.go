@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"jig"
+	"jig/core"
 	"jig/session"
 	"jig/workflow"
 )
 
-func testAPI(t *testing.T) (*jig.Service, http.Handler) {
+func testAPI(t *testing.T) (*core.Service, http.Handler) {
 	t.Helper()
 	ctx := context.Background()
-	svc, err := jig.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	svc, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T
 		}
 		return "complete response", nil
 	}
-	svc, err := jig.OpenWithAgent(ctx, filepath.Join(t.TempDir(), "state.db"), agent)
+	svc, err := core.OpenWithAgent(ctx, filepath.Join(t.TempDir(), "state.db"), agent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T
 	if strings.Contains(strings.Join(frame, ""), "id:") {
 		t.Fatalf("transient SSE frame unexpectedly has a persistent id: %q", frame)
 	}
-	var output jig.OutputFrame
+	var output core.OutputFrame
 	for _, line := range frame {
 		if strings.HasPrefix(line, "data: ") {
 			if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data: "))), &output); err != nil {
@@ -327,7 +327,7 @@ func TestFailedStateDoesNotClassifyUnrelatedInternalErrorAsExecutionFailure(t *t
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body)
 	}
 	recorder = httptest.NewRecorder()
-	api.fail(recorder, session.Session{ID: "s", Status: "failed"}, jig.ErrExecutionFailed)
+	api.fail(recorder, session.Session{ID: "s", Status: "failed"}, core.ErrExecutionFailed)
 	if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), `"code":"execution_error"`) {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body)
 	}

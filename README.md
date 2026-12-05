@@ -42,4 +42,4 @@ go run ./cmd/jig --version
 go build -o bin/jig ./cmd/jig
 ```
 
-`make check` 执行 Go 格式、vet、测试与网页检查；只检查一侧可用 `make check-go` 或 `make check-web`。Linux 源码包可用 `make package` 构建。文档和验收证据见[文档地图](docs/README.md)，当前步骤见[执行清单](todo.todo)。
+`make check` 执行 Go 格式、vet、测试与网页检查；只检查一侧可用 `make check-go` 或 `make check-web`。`make check-coverage` 运行 Go 测试并统计业务包语句覆盖率；它不会统计测试中另行构建的 CLI 子进程。Linux 源码包可用 `make package` 构建。文档和验收证据见[文档地图](docs/README.md)，当前步骤见[执行清单](todo.todo)。

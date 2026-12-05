@@ -44,6 +44,57 @@ func TestParseRejectsInvalidWorkflowDefinitions(t *testing.T) {
 			},
 		},
 		{
+			name:   "invalid schema version",
+			mutate: func(d Definition) Definition { d.SchemaVersion = 3; return d },
+		},
+		{
+			name:   "reserved start ID",
+			mutate: func(d Definition) Definition { d.Start = "__jig_internal"; return d },
+		},
+		{
+			name:   "start references missing node",
+			mutate: func(d Definition) Definition { d.Start = "missing"; return d },
+		},
+		{
+			name:   "start is not the plan node",
+			mutate: func(d Definition) Definition { d.Start = "split"; return d },
+		},
+		{
+			name:   "v1 step title contains NUL",
+			mutate: func(d Definition) Definition { d.Steps[0] = "title\x00suffix"; return d },
+		},
+		{
+			name:   "generated plan schema includes fixed steps",
+			mutate: func(d Definition) Definition { d.SchemaVersion = GeneratedPlanSchemaVersion; return d },
+		},
+		{
+			name: "v1 includes model configuration",
+			mutate: func(d Definition) Definition {
+				d.Model = &ModelConfig{Model: "local", BaseURL: "http://localhost/v1"}
+				return d
+			},
+		},
+		{
+			name:   "node ID uses reserved prefix",
+			mutate: func(d Definition) Definition { d.Nodes[2].ID = "__jig_reserved"; return d },
+		},
+		{
+			name:   "node prompt contains NUL",
+			mutate: func(d Definition) Definition { d.Nodes[2].Prompt = "review\x00suffix"; return d },
+		},
+		{
+			name:   "non-command has argv",
+			mutate: func(d Definition) Definition { d.Nodes[2].Argv = []string{"tool"}; return d },
+		},
+		{
+			name:   "non-command has failure policy",
+			mutate: func(d Definition) Definition { d.Nodes[2].OnFailure = "stop"; return d },
+		},
+		{
+			name:   "missing required finish node",
+			mutate: func(d Definition) Definition { d.Nodes = d.Nodes[:len(d.Nodes)-1]; return d },
+		},
+		{
 			name: "unreachable node",
 			mutate: func(d Definition) Definition {
 				d.Nodes = append(d.Nodes, Node{ID: "orphan", Kind: KindAgent, Prompt: "Unreachable."})
@@ -62,6 +113,34 @@ func TestParseRejectsInvalidWorkflowDefinitions(t *testing.T) {
 		{
 			name:   "bad step end condition",
 			mutate: func(d Definition) Definition { d.Edges[len(d.Edges)-2].When = "other"; return d },
+		},
+		{
+			name:   "unknown edge source",
+			mutate: func(d Definition) Definition { d.Edges[0].From = "missing"; return d },
+		},
+		{
+			name:   "self edge",
+			mutate: func(d Definition) Definition { d.Edges[0].To = d.Edges[0].From; return d },
+		},
+		{
+			name:   "duplicate edge",
+			mutate: func(d Definition) Definition { d.Edges = append(d.Edges, d.Edges[0]); return d },
+		},
+		{
+			name:   "ordinary node has invalid condition",
+			mutate: func(d Definition) Definition { d.Edges[0].When = WhenDone; return d },
+		},
+		{
+			name:   "step end repeats condition",
+			mutate: func(d Definition) Definition { d.Edges[len(d.Edges)-1].When = WhenMoreSteps; return d },
+		},
+		{
+			name:   "step end more steps skips first phase",
+			mutate: func(d Definition) Definition { d.Edges[len(d.Edges)-2].To = "finish"; return d },
+		},
+		{
+			name:   "step end done does not finish",
+			mutate: func(d Definition) Definition { d.Edges[len(d.Edges)-1].To = "review"; return d },
 		},
 		{
 			name: "more steps skips first phase",
@@ -97,6 +176,55 @@ func TestParseRejectsInvalidWorkflowDefinitions(t *testing.T) {
 			}
 			if _, err := Parse(data); err == nil {
 				t.Fatalf("Parse(%s) unexpectedly succeeded", data)
+			}
+		})
+	}
+}
+
+func TestParseRequiresOneCompleteJSONDocument(t *testing.T) {
+	for _, input := range [][]byte{
+		nil,
+		[]byte(`{"schema_version":`),
+		append(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})), []byte(` {}`)...),
+		append(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})), []byte(` {`)...),
+	} {
+		if _, err := Parse(input); err == nil {
+			t.Errorf("Parse(%q) accepted an empty, malformed, or trailing JSON document", input)
+		}
+	}
+}
+
+func TestParseValidatesGeneratedPlanModelConfiguration(t *testing.T) {
+	definition := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})
+	definition.SchemaVersion = GeneratedPlanSchemaVersion
+	definition.Steps = nil
+	definition.Model = &ModelConfig{Model: " local-model ", BaseURL: " https://localhost/v1 ", APIKeyEnv: " JIG_MODEL_KEY ", TimeoutMS: MaximumTimeoutMS}
+	parsed, err := Parse(mustJSON(t, definition))
+	if err != nil {
+		t.Fatalf("valid generated-plan model configuration was rejected: %v", err)
+	}
+	if parsed.Model.Model != "local-model" || parsed.Model.BaseURL != "https://localhost/v1" || parsed.Model.APIKeyEnv != "JIG_MODEL_KEY" {
+		t.Fatalf("model configuration was not normalized: %+v", parsed.Model)
+	}
+
+	invalid := []struct {
+		name   string
+		mutate func(*ModelConfig)
+	}{
+		{name: "empty model", mutate: func(model *ModelConfig) { model.Model = " " }},
+		{name: "NUL in model", mutate: func(model *ModelConfig) { model.Model = "local\x00model" }},
+		{name: "invalid API key environment name", mutate: func(model *ModelConfig) { model.APIKeyEnv = "BAD=NAME" }},
+		{name: "negative timeout", mutate: func(model *ModelConfig) { model.TimeoutMS = -1 }},
+		{name: "timeout above maximum", mutate: func(model *ModelConfig) { model.TimeoutMS = MaximumTimeoutMS + 1 }},
+	}
+	for _, test := range invalid {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := definition
+			model := *definition.Model
+			test.mutate(&model)
+			candidate.Model = &model
+			if _, err := Parse(mustJSON(t, candidate)); err == nil {
+				t.Fatal("Parse accepted an invalid model configuration")
 			}
 		})
 	}

@@ -1,20 +1,20 @@
-package jig
+package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"time"
 
+	"jig/command"
 	"jig/session"
 	"jig/workflow"
 )
 
-const commandOutputLimit = 64 * 1024
-
 func runAction(ctx context.Context, attempt *session.Advance, node workflow.Node, step int) (workflow.CommandResult, error) {
-	return runActionWithExecutor(ctx, attempt, node, step, executeActionCommand)
+	return runActionWithExecutor(ctx, attempt, node, step, func(ctx context.Context, workDir string, node workflow.Node) (workflow.CommandResult, error) {
+		return command.Execute(ctx, command.Spec{Argv: node.Argv, WorkDir: workDir, TimeoutMS: node.TimeoutMS})
+	})
 }
 
 func runActionWithExecutor(ctx context.Context, attempt *session.Advance, node workflow.Node, step int, execute func(context.Context, string, workflow.Node) (workflow.CommandResult, error)) (workflow.CommandResult, error) {
@@ -47,16 +47,4 @@ func runActionWithExecutor(ctx context.Context, attempt *session.Advance, node w
 		return result, fmt.Errorf("persist command result: %w", err)
 	}
 	return result, nil
-}
-
-type commandOutput struct {
-	buffer    bytes.Buffer
-	truncated bool
-}
-
-func (o *commandOutput) Write(data []byte) (int, error) {
-	keep := min(len(data), commandOutputLimit-o.buffer.Len())
-	o.truncated = o.truncated || keep < len(data)
-	_, _ = o.buffer.Write(data[:keep])
-	return len(data), nil
 }

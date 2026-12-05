@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"jig/workflow"
+	"jig/command"
 )
 
 // Confirm records a caller-supplied result for an unresolved action. It does
@@ -143,27 +143,6 @@ func retryableFailure(code string) bool {
 }
 
 func validCommandResult(raw []byte) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return false
-	}
-	for _, name := range []string{"exit_code", "stdout", "stderr", "stdout_truncated", "stderr_truncated"} {
-		value, ok := fields[name]
-		if !ok || string(value) == "null" {
-			return false
-		}
-	}
-	if len(fields) > 6 {
-		return false
-	}
-	var value workflow.CommandResult
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&value) != nil {
-		return false
-	}
-	if value.ExitCode < -1 || value.ExitCode > 255 || len(value.Stdout) > 64*1024 || len(value.Stderr) > 64*1024 {
-		return false
-	}
-	return true
+	_, err := command.DecodeResultJSON(raw)
+	return err == nil
 }

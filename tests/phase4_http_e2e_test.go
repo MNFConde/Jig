@@ -1,4 +1,4 @@
-package main
+package tests
 
 import (
 	"bufio"
@@ -60,10 +60,7 @@ type phase4Server struct {
 func newPhase4Server(t *testing.T) *phase4Server {
 	t.Helper()
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "jig")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Jig: %v\n%s", err, output)
-	}
+	binary := buildJigBinary(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

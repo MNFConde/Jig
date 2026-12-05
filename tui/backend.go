@@ -14,14 +14,14 @@ import (
 	"strings"
 	"time"
 
-	"jig"
+	"jig/core"
 	"jig/session"
 	"jig/workflow"
 )
 
 // StreamItem is either a transient model output frame or a committed event.
 type StreamItem struct {
-	Output *jig.OutputFrame
+	Output *core.OutputFrame
 	Event  *session.Event
 	State  *session.Session
 	Error  error
@@ -42,7 +42,7 @@ type Backend interface {
 	Subscribe(context.Context, string, int64) (<-chan StreamItem, func())
 }
 
-type LocalBackend struct{ Service *jig.Service }
+type LocalBackend struct{ Service *core.Service }
 
 func (b LocalBackend) Create(ctx context.Context, workDir string) (session.Session, error) {
 	return b.Service.Create(ctx, workDir)
@@ -343,7 +343,7 @@ func (b *HTTPBackend) readSSE(ctx context.Context, body io.Reader, cursor int64,
 		item := StreamItem{}
 		switch eventName {
 		case "transient":
-			var frame jig.OutputFrame
+			var frame core.OutputFrame
 			if json.Unmarshal([]byte(payload), &frame) != nil {
 				eventName, eventID = "", ""
 				data.Reset()

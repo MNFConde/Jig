@@ -1,4 +1,6 @@
-package jig
+//go:build darwin
+
+package command
 
 import (
 	"runtime"

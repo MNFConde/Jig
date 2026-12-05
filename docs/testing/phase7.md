@@ -31,7 +31,7 @@ updated: 2026-12-04
 
 2026-12-04 在 Linux amd64（内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4`）完成本地适配检查。会话锁、数据库别名、命令进程组或作业对象、受控读取与目录身份的共同目标见[三平台行为契约](../10-contracts.md#阶段-7-前置三平台行为)。
 
-- 在工作区运行 `GOCACHE=/tmp/jig-gocache make check-go`，格式、`go vet ./...` 和 `go test ./...` 均通过。测试的临时数据库、进程和符号链接位于 Linux 原生 `/tmp`。另外用 `go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity)' .` 复跑命令取消、后代清理、截断和目录身份用例，通过；会话包另覆盖包含空格、`#` 和 `%` 的数据库路径与重开。Windows 文件 URI 及其原生回归见下节。
+- 在工作区运行 `GOCACHE=/tmp/jig-gocache make check-go`，格式、`go vet ./...` 和 `go test ./...` 均通过。测试的临时数据库、进程和符号链接位于 Linux 原生 `/tmp`。另外用 `go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity)' ./command ./core` 复跑命令取消、后代清理、截断和目录身份用例，通过；会话包另覆盖包含空格、`#` 和 `%` 的数据库路径与重开。Windows 文件 URI 及其原生回归见下节。
 - 在排除 `.git`、本地知识目录和依赖目录的 `/tmp` 原生源码快照中，用 `corepack pnpm@11.25.0 --dir web install --frozen-lockfile --offline --store-dir /tmp/jig-pnpm-store` 安装，再运行 `make check-web PNPM='corepack pnpm@11.25.0'`，TypeScript 检查与 Vite 构建通过。共享挂载不支持 pnpm 所需的符号链接。
 - 在 Linux 上使用 `GOOS=windows GOARCH=amd64 go build -o /tmp/jig-prereq-windows.exe ./cmd/jig` 和 `GOOS=darwin GOARCH=arm64 go build -o /tmp/jig-prereq-macos ./cmd/jig` 交叉构建 CLI，均通过。两个目标的核心、会话、CLI、模型适配、TUI 和 Web 测试包也分别以 `go test -c` 交叉编译；这些仅验证编译，不代表非 Linux 运行时通过。
 - [原生核心矩阵](../../.github/workflows/core.yml)配置 Linux、Windows 和 macOS runner：各系统构建 CLI、检查格式和指定包的 vet，运行会话/工作流/读取/TUI/Web 以及命令、目录身份、远程路径回归；Linux 另运行完整 `make check-go`。该矩阵不替代阶段 7 的实际发布包、跨平台远程 TUI 和 PTY/ConPTY 验收。
@@ -271,7 +271,7 @@ make check PNPM='corepack pnpm@11.25.0'
 `Makefile` 的 `check-go` 已将 `tui` 与 `web` 目录纳入 `gofmt -l` 路径。未格式化文件列表为空，随后在 Linux 原生副本执行：
 
 ```sh
-gofmt -l *.go cmd modeladapter session workflow tools tui web
+gofmt -l cmd command core modeladapter session workflow tools tui web tests
 make check PNPM='corepack pnpm@11.25.0'
 ```
 

@@ -1,6 +1,6 @@
 //go:build windows
 
-package jig
+package command
 
 import (
 	"context"
@@ -12,24 +12,18 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"jig/workflow"
 )
 
-func executeCommand(ctx context.Context, workDir string, node workflow.Node) workflow.CommandResult {
-	result, _ := executeActionCommand(ctx, workDir, node)
-	return result
-}
-
-func executeActionCommand(ctx context.Context, workDir string, node workflow.Node) (result workflow.CommandResult, actionErr error) {
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(node.TimeoutMS)*time.Millisecond)
+func executeCommand(ctx context.Context, spec Spec) (result Result, actionErr error) {
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(spec.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	if err := runCtx.Err(); err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: err.Error()}, nil
+		return Result{ExitCode: -1, Error: err.Error()}, nil
 	}
 	var stdout, stderr commandOutput
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: fmt.Sprintf("create command job: %v", err)}, nil
+		return Result{ExitCode: -1, Error: fmt.Sprintf("create command job: %v", err)}, nil
 	}
 	jobOpen := true
 	closeJob := func() error {
@@ -48,16 +42,16 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: fmt.Sprintf("configure command job: %v", err)}, nil
+		return Result{ExitCode: -1, Error: fmt.Sprintf("configure command job: %v", err)}, nil
 	}
 	// Do not use CommandContext: its watcher may cancel between Start and Job
 	// assignment, leaving a suspended process that could later be resumed alive.
-	cmd := exec.Command(node.Argv[0], node.Argv[1:]...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = workDir, &stdout, &stderr
+	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = spec.WorkDir, &stdout, &stderr
 	cmd.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: err.Error()}, nil
+		return Result{ExitCode: -1, Error: err.Error()}, nil
 	}
 	stopCommand := func() error {
 		var cleanupErr error
@@ -70,10 +64,10 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 		}
 		return cleanupErr
 	}
-	knownNeverRan := func(reason error) (workflow.CommandResult, error) {
+	knownNeverRan := func(reason error) (Result, error) {
 		cleanupErr := stopCommand()
 		_, waitErr := waitCommandBounded(cmd)
-		result := workflow.CommandResult{ExitCode: -1, Error: appendCommandError(reason.Error(), errors.Join(cleanupErr, waitErr))}
+		result := Result{ExitCode: -1, Error: appendCommandError(reason.Error(), errors.Join(cleanupErr, waitErr))}
 		if cleanupErr != nil || waitErr != nil {
 			return result, errors.Join(cleanupErr, waitErr)
 		}
@@ -99,7 +93,7 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 			cleanupErr := stopCommand()
 			_, boundedErr := waitCommandBounded(cmd)
 			uncertain := errors.Join(fmt.Errorf("observe command process: status %d: %v", status, waitErr), cleanupErr, boundedErr)
-			return workflow.CommandResult{ExitCode: -1, Error: uncertain.Error()}, uncertain
+			return Result{ExitCode: -1, Error: uncertain.Error()}, uncertain
 		}
 		if status == windows.WAIT_OBJECT_0 {
 			break
@@ -109,9 +103,9 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 			waitErr, boundedErr := waitCommandBounded(cmd)
 			if cleanupErr != nil || boundedErr != nil {
 				uncertain := errors.Join(cleanupErr, boundedErr)
-				return workflow.CommandResult{ExitCode: -1, Error: appendCommandError(runCtx.Err().Error(), uncertain)}, uncertain
+				return Result{ExitCode: -1, Error: appendCommandError(runCtx.Err().Error(), uncertain)}, uncertain
 			}
-			result = workflow.CommandResult{ExitCode: -1, Error: runCtx.Err().Error(), Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
+			result = Result{ExitCode: -1, Error: runCtx.Err().Error(), Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
 			if errors.Is(waitErr, exec.ErrWaitDelay) {
 				result.StdoutTruncated, result.StderrTruncated = true, true
 			}
@@ -124,14 +118,14 @@ func executeActionCommand(ctx context.Context, workDir string, node workflow.Nod
 		terminateErr := windows.TerminateJobObject(job, 1)
 		_, boundedErr := waitCommandBounded(cmd)
 		uncertain := errors.Join(fmt.Errorf("close command job after exit: %w", closeErr), terminateErr, boundedErr)
-		return workflow.CommandResult{ExitCode: -1, Error: uncertain.Error()}, uncertain
+		return Result{ExitCode: -1, Error: uncertain.Error()}, uncertain
 	}
 	var boundedErr error
 	err, boundedErr = waitCommandBounded(cmd)
 	if boundedErr != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: boundedErr.Error()}, boundedErr
+		return Result{ExitCode: -1, Error: boundedErr.Error()}, boundedErr
 	}
-	result = workflow.CommandResult{Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
+	result = Result{Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
 	if err == nil {
 		return result, nil
 	}

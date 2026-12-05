@@ -1,4 +1,4 @@
-package main
+package tests
 
 import (
 	"encoding/json"
@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,7 +16,7 @@ import (
 // This acceptance uses a built CLI binary and one fresh process per operation.
 // The mock server supplies only deterministic model responses and injected faults.
 func TestPhase3FailureDiagnosticsAcrossCLIProcesses(t *testing.T) {
-	binary := filepathForTestBinary(t)
+	binary := buildJigBinary(t)
 	for _, scenario := range []string{"model_timeout", "specialist_callback_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			var reviewCalls atomic.Int32
@@ -93,15 +91,6 @@ func TestPhase3FailureDiagnosticsAcrossCLIProcesses(t *testing.T) {
 			}
 		})
 	}
-}
-
-func filepathForTestBinary(t *testing.T) string {
-	t.Helper()
-	binary := filepath.Join(t.TempDir(), "jig")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Jig CLI: %v\n%s", err, out)
-	}
-	return binary
 }
 
 func writeCLIModelToolCall(w http.ResponseWriter, name, arguments string) {

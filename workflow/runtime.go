@@ -11,6 +11,8 @@ import (
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+
+	"jig/command"
 )
 
 // Agent evaluates planning, phase, and command-review prompts.
@@ -63,14 +65,7 @@ func FixedAgent(_ context.Context, input AgentInput) (string, error) {
 type ExecuteCommand func(context.Context, Node, int) (CommandResult, error)
 
 // CommandResult is the bounded output and status returned by the command layer.
-type CommandResult struct {
-	ExitCode        int    `json:"exit_code"`
-	Stdout          string `json:"stdout"`
-	Stderr          string `json:"stderr"`
-	StdoutTruncated bool   `json:"stdout_truncated"`
-	StderrTruncated bool   `json:"stderr_truncated"`
-	Error           string `json:"error,omitempty"`
-}
+type CommandResult = command.Result
 
 // Result is returned to the caller for one graph invocation.
 type Result struct {

@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package jig
+package command
 
 import (
 	"context"
@@ -9,42 +9,35 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
-
-	"jig/workflow"
 )
 
-func executeCommand(ctx context.Context, workDir string, node workflow.Node) workflow.CommandResult {
-	result, _ := executeActionCommand(ctx, workDir, node)
-	return result
-}
-
-func executeActionCommand(ctx context.Context, workDir string, node workflow.Node) (workflow.CommandResult, error) {
-	return executeUnixCommand(ctx, workDir, node, commandLeaderExited, killCommandGroup)
+func executeCommand(ctx context.Context, spec Spec) (Result, error) {
+	return executeUnixCommand(ctx, spec, commandLeaderExited, killCommandGroup)
 }
 
 // executeUnixCommand is the sole waiter and group signaler for its command.
 // It observes the leader without reaping it, so its PID cannot be reused as
 // another process group while Jig sends the final cleanup signal.
-func executeUnixCommand(ctx context.Context, workDir string, node workflow.Node, observe func(int) (bool, error), killGroup func(int) error) (workflow.CommandResult, error) {
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(node.TimeoutMS)*time.Millisecond)
+func executeUnixCommand(ctx context.Context, spec Spec, observe func(int) (bool, error), killGroup func(int) error) (Result, error) {
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(spec.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	if err := runCtx.Err(); err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: err.Error()}, nil
+		return Result{ExitCode: -1, Error: err.Error()}, nil
 	}
 	var stdout, stderr commandOutput
-	cmd := exec.Command(node.Argv[0], node.Argv[1:]...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = workDir, &stdout, &stderr
+	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = spec.WorkDir, &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
-		return workflow.CommandResult{ExitCode: -1, Error: err.Error()}, nil
+		return Result{ExitCode: -1, Error: err.Error()}, nil
 	}
 
 	// If the monitor fails, do not signal a potentially reused PID. Leave the
 	// action unresolved and eventually reap it when the process exits.
-	unresolved := func(err error) (workflow.CommandResult, error) {
+	unresolved := func(err error) (Result, error) {
 		go func() { _ = cmd.Wait() }()
-		return workflow.CommandResult{ExitCode: -1, Error: err.Error()}, err
+		return Result{ExitCode: -1, Error: err.Error()}, err
 	}
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
@@ -84,10 +77,10 @@ func executeUnixCommand(ctx context.Context, workDir string, node workflow.Node,
 	if err := killGroup(cmd.Process.Pid); err != nil {
 		_ = cmd.Wait()
 		uncertain := fmt.Errorf("clean up command process group: %w", err)
-		return workflow.CommandResult{ExitCode: -1, Error: uncertain.Error()}, uncertain
+		return Result{ExitCode: -1, Error: uncertain.Error()}, uncertain
 	}
 	err := cmd.Wait()
-	result := workflow.CommandResult{Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
+	result := Result{Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
 	if cmd.ProcessState == nil {
 		uncertain := errors.New("wait for command leader: process state unavailable")
 		if err != nil {

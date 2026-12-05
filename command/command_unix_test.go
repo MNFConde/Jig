@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package jig
+package command
 
 import (
 	"context"
@@ -15,7 +15,7 @@ func TestCommandCleansGroupBeforeReapingLeader(t *testing.T) {
 	t.Setenv("JIG_COMMAND_HELPER", "exit")
 	t.Setenv("JIG_COMMAND_EXIT", "0")
 	checked := false
-	result, err := executeUnixCommand(t.Context(), t.TempDir(), commandHelperNode(5000), commandLeaderExited, func(pid int) error {
+	result, err := executeUnixCommand(t.Context(), commandHelperSpec(t, t.TempDir(), 5000), commandLeaderExited, func(pid int) error {
 		exited, err := commandLeaderExited(pid)
 		if err != nil || !exited {
 			return fmt.Errorf("leader not waitable during cleanup: exited=%v err=%v", exited, err)
@@ -36,7 +36,7 @@ func TestCommandObservationFailureDoesNotSignalGroup(t *testing.T) {
 	t.Setenv("JIG_COMMAND_EXIT", "0")
 	want := errors.New("exit observation failed")
 	signaled := false
-	result, err := executeUnixCommand(context.Background(), t.TempDir(), commandHelperNode(5000), func(int) (bool, error) {
+	result, err := executeUnixCommand(context.Background(), commandHelperSpec(t, t.TempDir(), 5000), func(int) (bool, error) {
 		return false, want
 	}, func(int) error {
 		signaled = true
@@ -51,7 +51,7 @@ func TestCommandCleanupFailureIsUnknown(t *testing.T) {
 	t.Setenv("JIG_COMMAND_HELPER", "exit")
 	t.Setenv("JIG_COMMAND_EXIT", "0")
 	want := errors.New("group cleanup failed")
-	result, err := executeUnixCommand(t.Context(), t.TempDir(), commandHelperNode(5000), commandLeaderExited, func(int) error {
+	result, err := executeUnixCommand(t.Context(), commandHelperSpec(t, t.TempDir(), 5000), commandLeaderExited, func(int) error {
 		return want
 	})
 	if !errors.Is(err, want) || result.ExitCode != -1 {
@@ -74,7 +74,7 @@ func TestCommandWaitFailureIsUnknown(t *testing.T) {
 			t.Setenv("JIG_COMMAND_DELAY_MS", "3000")
 			calls := 0
 			reaped := false
-			result, err := executeUnixCommand(t.Context(), t.TempDir(), commandHelperNode(tc.timeoutMS), commandLeaderExited, func(pid int) error {
+			result, err := executeUnixCommand(t.Context(), commandHelperSpec(t, t.TempDir(), tc.timeoutMS), commandLeaderExited, func(pid int) error {
 				calls++
 				if err := killCommandGroup(pid); err != nil {
 					return err

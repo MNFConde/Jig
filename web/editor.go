@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"jig"
+	"jig/core"
 )
 
 const (
@@ -24,14 +24,14 @@ const (
 
 // Editor serves the browser editor and owns only its per-page leases.
 type Editor struct {
-	service *jig.Service
+	service *core.Service
 	assets  fs.FS
 	leases  *editorLeases
 }
 
 // NewEditor creates an editor-only HTTP handler. assets should be the built
 // web/dist directory; a nil filesystem serves a diagnostic page instead.
-func NewEditor(service *jig.Service, assets fs.FS) *Editor {
+func NewEditor(service *core.Service, assets fs.FS) *Editor {
 	return &Editor{service: service, assets: assets, leases: newEditorLeases()}
 }
 

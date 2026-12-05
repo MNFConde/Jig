@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"jig"
+	"jig/core"
 	"jig/session"
 	"jig/workflow"
 )
@@ -74,7 +74,7 @@ func TestTUIShowsLiveOutputAndCurrentStep(t *testing.T) {
 		cursor: 1, width: 100, height: 30,
 	}
 	m.syncViewport()
-	frame := jig.OutputFrame{Kind: "output_delta", OperationID: "op-1", NodeID: "agent", Step: 1, Text: "live model text"}
+	frame := core.OutputFrame{Kind: "output_delta", OperationID: "op-1", NodeID: "agent", Step: 1, Text: "live model text"}
 	m.Update(streamMsg{sessionID: "session-a", item: StreamItem{Output: &frame}})
 	view := m.View()
 	if !strings.Contains(view, "live model text") || !strings.Contains(view, "当前步骤 1/2 · inspect") || !strings.Contains(view, "agent(agent)") {
@@ -176,7 +176,7 @@ func TestAdvanceCapturesSessionAndRevisionBeforeAsyncExecution(t *testing.T) {
 
 func TestOldStreamMessageCannotContaminateSwitchedSession(t *testing.T) {
 	m := model{state: session.Session{ID: "new-session"}, generation: 4}
-	frame := jig.OutputFrame{Kind: "output_delta", OperationID: "op-1", NodeID: "agent", Step: 1, Text: "live model text"}
+	frame := core.OutputFrame{Kind: "output_delta", OperationID: "op-1", NodeID: "agent", Step: 1, Text: "live model text"}
 	_, cmd := m.Update(streamMsg{
 		generation: 3,
 		sessionID:  "old-session",

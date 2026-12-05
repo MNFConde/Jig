@@ -57,8 +57,8 @@ examples/run-phase3-legacy-compat.sh
 ```sh
 go test ./session -run 'Test(Rewind|Fork|Schema)'
 go test ./workflow -run 'Test(CompressContext|LegacyContext)'
-go test . -run 'Test(Phase2Schema3PausedCheckpointCompressesBeforeResume|CompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions|ReadyCompressionThenAppendKeepsOnlySummaryAndNewMessage)'
-go test ./cmd/jig -run TestCLI
+go test ./core -run 'Test(Phase2Schema3PausedCheckpointCompressesBeforeResume|CompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions|ReadyCompressionThenAppendKeepsOnlySummaryAndNewMessage)'
+go test ./tests -run TestCLI
 ```
 
 用例核对历史回退与分叉、精确来源、旧检查点直接压缩、摘要进入恢复后的 Agent 上下文，以及动作结果复用。计划与真实模型执行、失败与恢复的复跑入口分别见[模型验收](phase3-model.md)和[失败恢复验收](phase3-recovery.md)。

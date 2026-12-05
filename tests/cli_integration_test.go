@@ -1,4 +1,4 @@
-package main
+package tests
 
 import (
 	"bytes"
@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,15 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"jig/session"
 )
 
 func TestCLI(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "jig")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Jig: %v\n%s", err, out)
-	}
+	binary := buildJigBinary(t)
 
 	t.Run("integration errors remain machine readable", func(t *testing.T) {
 		cli := newTestCLI(t, binary)
@@ -36,7 +30,7 @@ func TestCLI(t *testing.T) {
 
 	t.Run("compress, resolve sources, and resume in separate processes", func(t *testing.T) {
 		cli := newTestCLI(t, binary)
-		published := cli.result(t, 0, "workflow", "publish", filepath.Join("..", "..", "examples", "two-step.json"))
+		published := cli.result(t, 0, "workflow", "publish", cli.config)
 		start := cli.result(t, 0, "session", "create", "--workdir", cli.dir)
 		first := cli.result(t, 0, "session", "add", "--session", start.SessionID, "--revision", "0", "--text", "repeat")
 		second := cli.result(t, 0, "session", "add", "--session", first.SessionID, "--revision", "1", "--text", "repeat")
@@ -164,7 +158,7 @@ func TestCLI(t *testing.T) {
 		assertError(t, cli.result(t, 2, "session", "retry", "--session", failed.SessionID, "--revision", "1"), "invalid_request")
 		events := cli.events(t, start.SessionID)
 		assertNodeOrder(t, events, 1, "explore", "execute", "test")
-		if !slices.ContainsFunc(events, func(e session.Event) bool {
+		if !slices.ContainsFunc(events, func(e cliEvent) bool {
 			return e.Type == "command" && bytes.Contains(e.Data, []byte("\"exit_code\":17")) && bytes.Contains(e.Data, []byte("\"stderr\":\"broken\""))
 		}) {
 			t.Fatal("failed command outcome missing")
@@ -236,10 +230,7 @@ func TestCLI(t *testing.T) {
 }
 
 func TestCLIConfirmAndRetryRecovery(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "jig")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Jig: %v\n%s", err, out)
-	}
+	binary := buildJigBinary(t)
 	for _, mode := range []string{"confirm", "retry"} {
 		t.Run(mode, func(t *testing.T) {
 			cli := newTestCLI(t, binary)
@@ -286,10 +277,7 @@ func TestCLIConfirmAndRetryRecovery(t *testing.T) {
 }
 
 func TestCLIReusesActionResultAfterKillBeforeCheckpoint(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "jig")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Jig: %v\n%s", err, out)
-	}
+	binary := buildJigBinary(t)
 	cli := newTestCLI(t, binary)
 	var commandRequests atomic.Int32
 	blocked := make(chan struct{}, 1)
@@ -354,171 +342,4 @@ func TestCLIReusesActionResultAfterKillBeforeCheckpoint(t *testing.T) {
 	if commandRequests.Load() != 2 {
 		t.Fatalf("command review requests=%d; expected interrupted request plus resumed request", commandRequests.Load())
 	}
-}
-
-func writeCLIModelMessage(w http.ResponseWriter, content string) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": "mock", "object": "chat.completion", "created": 1, "model": "mock", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}}})
-}
-
-type testCLI struct {
-	binary, db, config, dir string
-}
-
-func newTestCLI(t *testing.T, binary string) testCLI {
-	t.Helper()
-	dir := t.TempDir()
-	return testCLI{binary: binary, db: filepath.Join(dir, "state.db"), config: "../../examples/two-step.json", dir: dir}
-}
-
-func (cli *testCLI) replaceCommand(t *testing.T, script string) {
-	t.Helper()
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(readTestFile(t, cli.config), &config); err != nil {
-		t.Fatal(err)
-	}
-	var nodes []map[string]any
-	if err := json.Unmarshal(config["nodes"], &nodes); err != nil {
-		t.Fatal(err)
-	}
-	for _, node := range nodes {
-		if node["kind"] == "command" {
-			node["argv"] = []string{"sh", "-c", script}
-			break
-		}
-	}
-	config["nodes"], _ = json.Marshal(nodes)
-	data, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cli.config = writeTestFile(t, cli.dir, "workflow.json", data)
-}
-
-func (cli testCLI) command(t *testing.T, args ...string) *exec.Cmd {
-	t.Helper()
-	return exec.CommandContext(t.Context(), cli.binary, append([]string{"--db", cli.db}, args...)...)
-}
-
-func (cli testCLI) invoke(t *testing.T, status int, args ...string) []byte {
-	t.Helper()
-	cmd := cli.command(t, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status {
-		t.Fatalf("%v = %v, want exit %d\nstdout=%s\nstderr=%s", args, err, status, stdout, &stderr)
-	}
-	return stdout
-}
-
-func (cli testCLI) result(t *testing.T, status int, args ...string) response {
-	t.Helper()
-	stdout := cli.invoke(t, status, args...)
-	var result response
-	if err := json.Unmarshal(stdout, &result); err != nil {
-		t.Fatalf("decode %v stdout %q: %v", args, stdout, err)
-	}
-	return result
-}
-
-func (cli testCLI) advance(t *testing.T, status int, verb string, prev response) response {
-	t.Helper()
-	return cli.result(t, status, "session", verb, "--session", prev.SessionID, "--revision", strconv.FormatInt(*prev.Revision, 10))
-}
-
-func (cli testCLI) events(t *testing.T, id string) []session.Event {
-	t.Helper()
-	result := cli.result(t, 0, "session", "events", "--session", id)
-	if result.Events == nil {
-		t.Fatal("events missing from response")
-	}
-	return *result.Events
-}
-
-func (cli testCLI) assertRuns(t *testing.T, n int) {
-	t.Helper()
-	got := readTestFile(t, filepath.Join(cli.dir, "checks.log"))
-	if string(got) != strings.Repeat("verified\n", n) {
-		t.Fatalf("want %d command runs, log is %q", n, got)
-	}
-}
-
-func assertState(t *testing.T, result response, status string, revision int64, version string) {
-	t.Helper()
-	if result.SessionID == "" || result.CheckpointID == "" || result.Status != status || result.Revision == nil || *result.Revision != revision || result.WorkflowVersion != version {
-		t.Fatalf("want %s revision %d workflow %q, got %+v", status, revision, version, result)
-	}
-}
-
-func assertError(t *testing.T, result response, code string) {
-	t.Helper()
-	if result.Error == nil || result.Error.Code != code {
-		t.Fatalf("want error %s, got %+v", code, result.Error)
-	}
-}
-
-func assertNodeOrder(t *testing.T, events []session.Event, step int, want ...string) {
-	t.Helper()
-	var got []string
-	for _, event := range events {
-		if event.Step == step && event.NodeID != "" && event.Type != "finished" && event.Type != "failure_diagnostic" {
-			got = append(got, event.NodeID)
-		}
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("step %d nodes %v, want %v", step, got, want)
-	}
-}
-
-func assertEventStream(t *testing.T, output []byte, after, last int64, state response) {
-	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(output), []byte("\n"))
-	if len(lines) != int(last-after)+1 {
-		t.Fatalf("wrong JSONL length: %q", output)
-	}
-	for i, line := range lines[:len(lines)-1] {
-		var event session.Event
-		if err := json.Unmarshal(line, &event); err != nil || event.Seq != after+1+int64(i) || event.SessionID != state.SessionID {
-			t.Fatalf("invalid JSONL event %q: %v", line, err)
-		}
-	}
-	var final struct {
-		Type string `json:"type"`
-		response
-	}
-	if err := json.Unmarshal(lines[len(lines)-1], &final); err != nil || final.Type != "result" {
-		t.Fatalf("missing terminal JSONL result: %q", output)
-	}
-	assertState(t, final.response, state.Status, *state.Revision, state.WorkflowVersion)
-}
-
-func readTestFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func writeTestFile(t *testing.T, dir, name string, data []byte) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func waitForTestFile(t *testing.T, path string) {
-	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", path)
 }

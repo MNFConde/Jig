@@ -163,6 +163,292 @@ func TestGeneratedPlanRunsAndResumesInSavedOrder(t *testing.T) {
 	}
 }
 
+func TestInspectContextAndCompressedResumePreserveAgentHistory(t *testing.T) {
+	definition, err := Parse(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []AgentInput
+	agent := func(_ context.Context, input AgentInput) (string, error) {
+		calls = append(calls, input)
+		if input.Kind == KindSplit {
+			return input.StepTitle, nil
+		}
+		return "response from " + input.NodeID, nil
+	}
+
+	first, err := graph.RunWithPlanContext(context.Background(), nil, []string{"same text", "same text"}, []int64{2, 5}, nil, agent, nil, nil, "", "", nil)
+	if err != nil || first.Status != "paused" || len(first.Checkpoint) == 0 {
+		t.Fatalf("first invocation = %+v, err %v", first, err)
+	}
+	callCount := len(calls)
+	inspected, err := graph.InspectContext(context.Background(), first.Checkpoint, []string{"same text", "same text"}, []int64{2, 5}, nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != callCount {
+		t.Fatalf("context inspection invoked workflow nodes: calls before=%d after=%d", callCount, len(calls))
+	}
+	userSources := make([]int64, 0, 2)
+	for _, message := range inspected {
+		if message.Kind == ContextUser {
+			userSources = append(userSources, message.SourceSeq)
+		}
+	}
+	if !reflect.DeepEqual(userSources, []int64{2, 5}) {
+		t.Fatalf("inspected user provenance = %v, want exact duplicate-text identities [2 5]; context=%+v", userSources, inspected)
+	}
+
+	compressed, sources, err := CompressContext(inspected, "summary-1", "combined user request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sources, []int64{2, 5}) {
+		t.Fatalf("compressed source mapping = %v, want [2 5]", sources)
+	}
+	var resumedInput AgentInput
+	resumedAgent := func(_ context.Context, input AgentInput) (string, error) {
+		calls = append(calls, input)
+		if input.Kind == KindSplit {
+			return input.StepTitle, nil
+		}
+		if input.NodeID == "review" && input.Step == 2 {
+			resumedInput = input
+		}
+		return "response from " + input.NodeID, nil
+	}
+	resumed, err := graph.RunWithPlanContext(context.Background(), first.Checkpoint, []string{"same text", "same text", "new request"}, []int64{2, 5, 8}, compressed, resumedAgent, nil, nil, "", "", nil)
+	if err != nil || resumed.Status != "completed" {
+		t.Fatalf("compressed resume = %+v, err %v", resumed, err)
+	}
+	if len(resumedInput.Messages) == 0 || resumedInput.Messages[0] != "combined user request" {
+		t.Fatalf("resumed model context does not begin with summary: %q", resumedInput.Messages)
+	}
+	for _, message := range resumedInput.Messages {
+		if message == "same text" {
+			t.Fatalf("compressed user text was sent again to the model: %q", resumedInput.Messages)
+		}
+	}
+	if !containsString(resumedInput.Messages, "new request") || !containsString(resumedInput.Messages, "response from review") {
+		t.Fatalf("resume lost the post-compression user message or prior agent output: %q", resumedInput.Messages)
+	}
+	for _, input := range calls[callCount:] {
+		if input.Kind == KindPlan || input.Kind == KindSplit {
+			t.Fatalf("resume re-ran planning after a checkpoint: %+v", input)
+		}
+	}
+}
+
+func TestInspectContextRejectsMissingAndIncompatibleCheckpoints(t *testing.T) {
+	definition, err := Parse(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := graph.InspectContext(context.Background(), nil, nil, nil, nil, "", ""); err == nil {
+		t.Fatal("InspectContext accepted missing checkpoint bytes")
+	}
+	first, err := graph.Run(context.Background(), nil, []string{"input"}, FixedAgent, nil)
+	if err != nil || first.Status != "paused" {
+		t.Fatalf("checkpoint setup = %+v, err %v", first, err)
+	}
+
+	changed := definition
+	changed.Nodes = append([]Node(nil), definition.Nodes...)
+	for i := range changed.Nodes {
+		if changed.Nodes[i].ID == "review" {
+			changed.Nodes[i].Prompt = "Different prompt."
+		}
+	}
+	changed, err = normalize(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherGraph, err := Compile(context.Background(), changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherGraph.InspectContext(context.Background(), first.Checkpoint, []string{"input"}, []int64{3}, nil, "", ""); !errors.Is(err, ErrIncompatibleCheckpoint) {
+		t.Fatalf("InspectContext error = %v, want ErrIncompatibleCheckpoint", err)
+	}
+}
+
+func TestResumeRejectsChangedOrTruncatedUserHistory(t *testing.T) {
+	definition, err := Parse(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := graph.Run(context.Background(), nil, []string{"first", "second"}, FixedAgent, nil)
+	if err != nil || first.Status != "paused" {
+		t.Fatalf("checkpoint setup = %+v, err %v", first, err)
+	}
+	for _, test := range []struct {
+		name     string
+		messages []string
+	}{
+		{name: "truncated history", messages: []string{"first"}},
+		{name: "changed prior message", messages: []string{"first", "edited", "new"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var nodeCalls int
+			result, err := graph.Run(context.Background(), first.Checkpoint, test.messages, func(context.Context, AgentInput) (string, error) {
+				nodeCalls++
+				return "unexpected", nil
+			}, nil)
+			if err == nil || result.Status != "failed" || nodeCalls != 0 {
+				t.Fatalf("invalid history resumed workflow: result=%+v err=%v agent calls=%d", result, err, nodeCalls)
+			}
+		})
+	}
+}
+
+func TestAgentCallbackFailureIsObservableAndRetryable(t *testing.T) {
+	definition, err := Parse(mustJSON(t, testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbackErr := errors.New("review agent unavailable")
+	failed, err := graph.Run(context.Background(), nil, []string{"task"}, func(_ context.Context, input AgentInput) (string, error) {
+		if input.NodeID == "review" {
+			return "", callbackErr
+		}
+		if input.Kind == KindSplit {
+			return input.StepTitle, nil
+		}
+		return "planned", nil
+	}, nil)
+	if !errors.Is(err, callbackErr) || failed.Status != "failed" || failed.Checkpoint != nil {
+		t.Fatalf("agent failure = %+v, err %v", failed, err)
+	}
+	if got, want := eventTypes(failed.Events), []string{"plan", "split", "callback_failed"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("failure event order = %v, want %v", got, want)
+	}
+
+	retried, err := graph.Run(context.Background(), nil, []string{"task"}, FixedAgent, nil)
+	if err != nil || retried.Status != "paused" || len(retried.Checkpoint) == 0 {
+		t.Fatalf("retry from the last committed state = %+v, err %v", retried, err)
+	}
+}
+
+func TestGeneratedPlanPersistenceFailureStopsBeforePhaseExecution(t *testing.T) {
+	definition := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})
+	definition.SchemaVersion, definition.Steps = GeneratedPlanSchemaVersion, nil
+	definition, err := normalize(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persistErr := errors.New("plan store unavailable")
+	var persistCalls, phaseCalls int
+	result, err := graph.RunWithPlan(context.Background(), nil, []string{"task"}, func(_ context.Context, input AgentInput) (string, error) {
+		if input.NodeID == "split" {
+			return `{"steps":[{"id":"inspect","title":"Inspect"}]}`, nil
+		}
+		if input.NodeID == "review" {
+			phaseCalls++
+		}
+		return "response", nil
+	}, nil, nil, "", "", func(context.Context, []PlanStep, string, string) error {
+		persistCalls++
+		return persistErr
+	})
+	if !errors.Is(err, persistErr) || result.Status != "failed" || result.Checkpoint != nil {
+		t.Fatalf("plan persistence failure = %+v, err %v", result, err)
+	}
+	if persistCalls != 1 || phaseCalls != 0 {
+		t.Fatalf("persistence calls=%d phase calls=%d; failed plan persistence must precede phase work", persistCalls, phaseCalls)
+	}
+	if got, want := eventTypes(result.Events), []string{"plan"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("events after persistence failure = %v, want %v", got, want)
+	}
+}
+
+func TestGeneratedPlanFailureRecoversFromPersistedPlan(t *testing.T) {
+	definition := testDefinition(Node{ID: "review", Kind: KindAgent, Prompt: "Review."})
+	definition.SchemaVersion, definition.Steps = GeneratedPlanSchemaVersion, nil
+	definition, err := normalize(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := Compile(context.Background(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phaseErr := errors.New("review callback failed")
+	var savedPlan []PlanStep
+	var savedPlanResponse, savedPlanContext string
+	persistCalls := 0
+	persist := func(_ context.Context, plan []PlanStep, response, planContext string) error {
+		persistCalls++
+		savedPlan = clonePlan(plan)
+		savedPlanResponse, savedPlanContext = response, planContext
+		return nil
+	}
+	first, err := graph.RunWithPlan(context.Background(), nil, []string{"task"}, func(_ context.Context, input AgentInput) (string, error) {
+		switch input.Kind {
+		case KindSplit:
+			return `{"steps":[{"id":"inspect","title":"Inspect"},{"id":"verify","title":"Verify"}]}`, nil
+		case KindAgent:
+			return "", phaseErr
+		default:
+			return "saved planning response", nil
+		}
+	}, nil, nil, "", "", persist)
+	if !errors.Is(err, phaseErr) || first.Status != "failed" || first.Checkpoint != nil {
+		t.Fatalf("first generated-plan attempt = %+v, err %v", first, err)
+	}
+	if persistCalls != 1 || len(savedPlan) != 2 || savedPlanResponse == "" || savedPlanContext != "saved planning response" {
+		t.Fatalf("persisted plan state = plan=%+v response=%q context=%q calls=%d", savedPlan, savedPlanResponse, savedPlanContext, persistCalls)
+	}
+
+	var retryKinds []string
+	retryAgent := func(_ context.Context, input AgentInput) (string, error) {
+		retryKinds = append(retryKinds, input.Kind)
+		return "reviewed " + input.StepID, nil
+	}
+	retried, err := graph.RunWithPlan(context.Background(), nil, []string{"task"}, retryAgent, nil, savedPlan, savedPlanResponse, savedPlanContext, persist)
+	if err != nil || retried.Status != "paused" || len(retried.Checkpoint) == 0 {
+		t.Fatalf("recovered first step = %+v, err %v", retried, err)
+	}
+	completed, err := graph.RunWithPlan(context.Background(), retried.Checkpoint, []string{"task"}, retryAgent, nil, savedPlan, savedPlanResponse, savedPlanContext, persist)
+	if err != nil || completed.Status != "completed" {
+		t.Fatalf("recovered final step = %+v, err %v", completed, err)
+	}
+	if persistCalls != 1 || !reflect.DeepEqual(retryKinds, []string{KindAgent, KindAgent}) {
+		t.Fatalf("recovery repeated plan work: persist calls=%d retry agent kinds=%v", persistCalls, retryKinds)
+	}
+	if retried.Events[0].Type != "plan" || retried.Events[1].Type != "split" {
+		t.Fatalf("recovered first step lacks plan context events: %+v", retried.Events)
+	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestParsePlanRejectsInvalidStructuredPlans(t *testing.T) {
 	for _, raw := range []string{
 		`{"steps":[]}`,

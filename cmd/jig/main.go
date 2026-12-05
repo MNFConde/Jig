@@ -20,7 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"jig"
+	"jig/core"
 	"jig/session"
 	jigtui "jig/tui"
 	"jig/web"
@@ -333,7 +333,7 @@ func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, s
 
 func classifyError(err error) (int, string) {
 	switch {
-	case errors.Is(err, jig.ErrInvalidPlan):
+	case errors.Is(err, core.ErrInvalidPlan):
 		return 1, "invalid_plan"
 	case errors.Is(err, session.ErrNotFound):
 		return 2, "not_found"
@@ -369,7 +369,7 @@ func writeResponse(w io.Writer, result response, jsonl bool) error {
 	}{Type: "result", response: result})
 }
 
-func (o *options) open(ctx context.Context) (*jig.Service, error) {
+func (o *options) open(ctx context.Context) (*core.Service, error) {
 	path := o.database
 	if path == "" {
 		dataHome := os.Getenv("XDG_DATA_HOME")
@@ -382,10 +382,10 @@ func (o *options) open(ctx context.Context) (*jig.Service, error) {
 		}
 		path = filepath.Join(dataHome, "jig", "state.db")
 	}
-	return jig.Open(ctx, path)
+	return core.Open(ctx, path)
 }
 
-type openService func(context.Context) (*jig.Service, error)
+type openService func(context.Context) (*core.Service, error)
 type bindAction func(*cobra.Command, action)
 
 func showHelp(cmd *cobra.Command, _ []string) error {
@@ -401,7 +401,7 @@ func workflowCommands(open openService, wrap bindAction) *cobra.Command {
 			if err != nil {
 				return response{}, fmt.Errorf("%w: read workflow: %w", session.ErrInvalid, err)
 			}
-			publish := jig.ValidateWorkflow
+			publish := core.ValidateWorkflow
 			if name == "publish" {
 				service, err := open(ctx)
 				if err != nil {

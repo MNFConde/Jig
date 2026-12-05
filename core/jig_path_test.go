@@ -1,4 +1,4 @@
-package jig
+package core
 
 import (
 	"errors"
@@ -24,7 +24,7 @@ func TestForkChecksDirectoryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	definition, err := os.ReadFile("examples/two-step.json")
+	definition, err := os.ReadFile("../examples/two-step.json")
 	if err != nil {
 		t.Fatal(err)
 	}

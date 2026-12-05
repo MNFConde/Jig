@@ -15,16 +15,16 @@ import (
 	"strings"
 	"time"
 
-	"jig"
+	"jig/core"
 	"jig/session"
 	"jig/workflow"
 )
 
 const maxRequestBody = 1 << 20
 
-type API struct{ service *jig.Service }
+type API struct{ service *core.Service }
 
-func New(service *jig.Service) http.Handler {
+func New(service *core.Service) http.Handler {
 	a := &API{service: service}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)
@@ -190,12 +190,12 @@ func (a *API) workflow(publish bool) http.HandlerFunc {
 			a.fail(w, session.Session{}, err)
 			return
 		}
-		var p jig.Publication
+		var p core.Publication
 		var err error
 		if publish {
 			p, err = a.service.PublishWorkflow(r.Context(), raw)
 		} else {
-			p, err = jig.ValidateWorkflow(r.Context(), raw)
+			p, err = core.ValidateWorkflow(r.Context(), raw)
 		}
 		if err != nil {
 			a.fail(w, session.Session{}, err)
@@ -461,9 +461,9 @@ func (a *API) fail(w http.ResponseWriter, s session.Session, err error) {
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, session.ErrPending):
 		status, code = http.StatusConflict, "pending_confirmation"
-	case errors.Is(err, jig.ErrInvalidPlan):
+	case errors.Is(err, core.ErrInvalidPlan):
 		status, code = http.StatusUnprocessableEntity, "invalid_plan"
-	case errors.Is(err, jig.ErrExecutionFailed):
+	case errors.Is(err, core.ErrExecutionFailed):
 		status, code = http.StatusUnprocessableEntity, "execution_error"
 	}
 	message := strings.TrimSpace(err.Error())

@@ -1,4 +1,4 @@
-.PHONY: check check-go check-web package
+.PHONY: check check-go check-web check-coverage package
 
 TARGET_ARCH ?= amd64
 PACKAGE_DIR ?= dist
@@ -7,12 +7,19 @@ PNPM ?= pnpm
 check: check-go check-web
 
 check-go:
-	@files="$$(gofmt -l *.go cmd modeladapter session workflow tools tui web)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
+	@files="$$(gofmt -l cmd command core modeladapter session workflow tools tui web tests)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
 	go vet ./...
 	go test ./...
 
 check-web:
 	$(PNPM) --dir web run check
+
+check-coverage:
+	@set -eu; \
+		profile="$$(mktemp)"; \
+		trap 'rm -f "$$profile"' EXIT; \
+		go test -count=1 -coverpkg=jig/core,jig/command,jig/cmd/jig,jig/modeladapter,jig/session,jig/workflow,jig/tui,jig/web -coverprofile="$$profile" ./...; \
+		go tool cover -func="$$profile" | tail -1
 
 package:
 	$(PNPM) --dir web install --frozen-lockfile

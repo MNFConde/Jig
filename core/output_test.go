@@ -1,4 +1,4 @@
-package jig
+package core
 
 import (
 	"context"
@@ -95,7 +95,7 @@ func TestAdvanceEmitsObservedOutputBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	definition, err := os.ReadFile(filepath.Join("examples", "two-step.json"))
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestSlowObserverDisconnectDoesNotInterruptAdvance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	definition, err := os.ReadFile(filepath.Join("examples", "two-step.json"))
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

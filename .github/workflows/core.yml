@@ -31,13 +31,13 @@ jobs:
         run: |
           mkdir -p bin
           go build -o bin/jig ./cmd/jig
-          files=$(gofmt -l *.go cmd modeladapter session workflow tools tui web)
+          files=$(gofmt -l cmd command core modeladapter session workflow tools tui web tests)
           test -z "$files" || { printf 'Run gofmt on:\n%s\n' "$files"; exit 1; }
       - name: Check portable packages
         run: |
-          go vet . ./cmd/jig ./modeladapter ./session ./workflow ./tui ./web
-          go test -count=1 ./modeladapter ./session ./workflow ./tui ./web
-          go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity|TestResumeReusesDurableCommandResult)' .
+          go vet ./cmd/jig ./command ./core ./modeladapter ./session ./workflow ./tui ./web ./tests
+          go test -count=1 ./command ./modeladapter ./session ./workflow ./tui ./web
+          go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity|TestResumeReusesDurableCommandResult)' ./core
           go test -count=1 -run '^TestRemoteTUIForwardsWorkdirToServer$' ./cmd/jig
       - name: Run full existing Linux Go checks
         if: runner.os == 'Linux'

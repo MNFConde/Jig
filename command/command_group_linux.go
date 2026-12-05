@@ -1,4 +1,6 @@
-package jig
+//go:build linux
+
+package command
 
 import (
 	"errors"
