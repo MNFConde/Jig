@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+
+	"jig/session"
 	"strings"
 	"testing"
 )
@@ -23,5 +26,15 @@ func TestModelSetupValidatesCredentialAndCorrection(t *testing.T) {
 	fields["model-base-url"] = "https://user:secret@example.com/v1"
 	if _, err := validateSetupModel(fields); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("unsafe address diagnostic: %v", err)
+	}
+}
+
+func TestLocalSetupWrappersPreserveSessionListing(t *testing.T) {
+	for _, backend := range []any{offlineSelected{}, requireModelSelection{}} {
+		if _, ok := backend.(interface {
+			RecentSessions(context.Context) ([]session.Session, error)
+		}); !ok {
+			t.Fatalf("%T does not expose local session listing", backend)
+		}
 	}
 }

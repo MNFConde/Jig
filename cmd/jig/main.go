@@ -126,8 +126,8 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 	}
 	root.AddCommand(configCmd)
 	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func(ctx context.Context, backend jigtui.Backend, dir, id string) error {
-		if _, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
-			backend = requireModelSelection{Backend: backend}
+		if local, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
+			backend = requireModelSelection{LocalBackend: local}
 		}
 		if local, ok := backend.(jigtui.LocalBackend); ok && id == "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
 			model, err := jigtui.SetupModel(ctx, opts.modelInput, opts.modelError, dir, validateSetupModel)
@@ -136,7 +136,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			}
 			local.Service.SetDefaultModel(model)
 			if model == nil {
-				backend = offlineSelected{Backend: local}
+				backend = offlineSelected{LocalBackend: local}
 			}
 		}
 		return jigtui.Run(ctx, backend, dir, id)
@@ -289,9 +289,9 @@ func validateSetupModel(fields map[string]string) (*core.DefaultModelConfig, err
 	return &core.DefaultModelConfig{Model: cfg.Values["model"].Value, BaseURL: cfg.Values["model-base-url"].Value, APIKeyEnv: keyEnv, TimeoutMS: timeout}, nil
 }
 
-type requireModelSelection struct{ jigtui.Backend }
+type requireModelSelection struct{ jigtui.LocalBackend }
 
-type offlineSelected struct{ jigtui.Backend }
+type offlineSelected struct{ jigtui.LocalBackend }
 
 func (offlineSelected) OfflineSelected() bool { return true }
 
