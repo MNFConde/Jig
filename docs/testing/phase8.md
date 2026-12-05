@@ -43,3 +43,14 @@ Linux x86_64、Go 1.27.4：`go test ./tui ./cmd/jig ./tests -run 'TestSetup|Test
 Linux x86_64、Go 1.27.4：`make check-go` 通过；`go test ./tui ./core -run 'TestAdvanceConnectionLossRefreshesWithoutResending|TestTaskAppendConnectionLossDoesNotResendOrAdvance|TestModelCredentialFailureRequiresExplicitRetry|TestModelHTTPTimeoutPersistsFailureThenRetryReusesPlan|TestDefaultWorkflowInitializationAndModelBinding' -count=1` 通过。新增测试还覆盖重开数据库列出会话、暂停继续、自动显示失败诊断、不可达模型及取消模型请求不产生完成状态。模型服务使用本地 HTTP 模拟：401 后修正凭据，必须显式重试；追加和推进响应断线均只刷新状态，没有重发。既有超时测试核对显式重试及模型调用次数；快照测试核对新旧会话绑定不同配置。
 
 真实模型、真实终端中的退出/重启及三平台原生行为尚未验证；远程会话发现尚未实现。8.9 的本地日常交互已实现；8.10 的真实进程退出恢复尚未验证，保持未完成，不能以局部测试代替完整验收。
+
+
+## 8-F：阶段验收进行中
+
+2026-12-06，Linux x86_64、Debian 内核 6.12.118、Go 1.27.4。`make check-coverage` 通过，整体 **75.1%**，比阶段起点 72.5% 提高 **2.6 个百分点**，超过 74.5% 目标；口径不包括单独构建的 CLI 子进程。新测试覆盖 CLI 的工作流、消息、检查点、压缩与恢复，模型 401 后的诊断及显式重试，本地 TUI 后端持久事件订阅与恢复，以及服务和编辑器停止后的监听释放。`go test -race ./cmd/jig ./tui -run 'TestCLIServerLifecycle|TestLocalBackendSessionResumeAndSubscription' -count=1` 通过。
+
+`go test ./tests -run TestPhase8ModelRequestProcessExitRequiresExplicitResume -count=1` 使用真实 CLI 子进程及本地模拟 OpenAI 兼容服务：在模型请求进行中强制杀死进程，另一个进程读取状态和事件时请求次数仍为 1，显式 resume 后才再次请求并继续。此前 8-E 的快照隔离、凭据失效、不可达、超时和断线测试配合该验证完成 8.10；模拟服务不代表真实模型通过。
+
+工作区所在挂载不支持 pnpm 符号链接；在 `/tmp/jig-phase8f-check` 的源码副本使用 `corepack pnpm` 11.25.0 安装依赖，并运行 `make check PNPM='corepack pnpm'` 和 `make package PNPM='corepack pnpm'`，均通过。Linux 归档解压后的程序由 PTY 驱动：空目录选择离线演示和有效环境配置复用，均显示工作目录与模型状态且测试凭据未出现在输出或数据库；另显式发布双步骤固定响应示例，输入任务进入 paused，退出后用原会话 ID 重启并空输入继续至 completed。以上为自动化 PTY，并非人工真实终端或真实模型验收。旧库迁移、不可写路径和并发发布的自动化证据分别见 8-B、8-C。
+
+**尚未完成**：Windows/macOS 本阶段原生发布包及真实终端验证、Linux 人工真实终端抽查、可用真实模型及凭据下的完整任务验证、独立审查和最终提交的三项 CI。8.11 与阶段 8 保持未完成；交叉构建、模拟服务及 PTY 不能代替这些验收。
