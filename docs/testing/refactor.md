@@ -23,4 +23,4 @@ go tool cover -func=/tmp/jig-before.out | tail -1
 - 先用已有测试固定行为，再提取命令契约及平台实现；为结果校验、未知结果错误、会话失败恢复和包依赖补充测试。跨进程及 HTTP 集成测试位于 `tests/`；需要包内状态的测试保留在所属包。
 - 在支持符号链接的 Linux 临时源码副本运行 `GOFLAGS=-buildvcs=false make check PNPM='corepack pnpm@11.25.0'`，Go 格式、vet、全量测试、TypeScript 和 Vite 构建通过。Vite 输出既有 React Flow `use client` 提示，构建成功。
 - 运行 `examples/run-phase3-legacy-compat.sh`，阶段 2 暂停会话在当前代码下恢复，版本绑定不变且动作总数为两次。
-- 命令取消、会话事件批次和慢观察者等选定场景以 `go test -race` 通过；Windows amd64 和 macOS arm64 的 CLI 及命令包测试二进制交叉编译通过。交叉编译不代表原生运行；本次重构的 Windows/macOS 原生回归仍待更新后的 CI 执行。
+- 命令取消、会话事件批次和慢观察者等选定场景以 `go test -race` 通过；Windows amd64 和 macOS arm64 的 CLI 及命令包测试二进制交叉编译通过。交叉编译不代表原生运行。重构提交 `c6f56c8` 的 [GitHub Actions 原生核心回归](https://github.com/MNFConde/Jig/actions/runs/47460761805)已在 Linux、Windows 和 macOS 全部通过。
