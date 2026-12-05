@@ -348,6 +348,33 @@ func (s *Store) Status(ctx context.Context, id string) (Session, error) {
 	return readSession(ctx, s.db, id)
 }
 
+// RecentSessions returns at most 20 sessions in reverse creation order.
+func (s *Store) RecentSessions(ctx context.Context) ([]Session, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	if s == nil || s.db == nil {
+		return nil, invalid("store is required")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id, revision, checkpoint_id, workflow_version, status, work_dir FROM sessions ORDER BY rowid DESC LIMIT 20`)
+	if err != nil {
+		return nil, databaseError("list sessions", err)
+	}
+	defer rows.Close()
+	var result []Session
+	for rows.Next() {
+		var item Session
+		if err := rows.Scan(&item.ID, &item.Revision, &item.CheckpointID, &item.WorkflowVersion, &item.Status, &item.WorkDir); err != nil {
+			return nil, databaseError("scan session", err)
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, databaseError("list sessions", err)
+	}
+	return result, nil
+}
+
 // Append adds a message and its event while incrementing the session revision
 // in one transaction. An unresolved owner token fences interrupted history.
 func (s *Store) Append(ctx context.Context, id string, expected int64, text string) (Session, error) {

@@ -55,6 +55,12 @@ type streamClosedMsg struct {
 	sessionID  string
 }
 
+type sessionsMsg struct {
+	sessions   []session.Session
+	err        error
+	generation uint64
+}
+
 type model struct {
 	ctx          context.Context
 	backend      Backend
@@ -88,7 +94,7 @@ type model struct {
 // Run opens or creates a session and runs the interactive interface.
 func Run(ctx context.Context, backend Backend, workDir, sessionID string) error {
 	input := textinput.New()
-	input.Placeholder = "输入消息；/run 推进，/continue 继续，/switch ID 切换"
+	input.Placeholder = "输入任务开始；暂停时按 Enter 继续；/switch ID 切换"
 	input.Prompt = "> "
 	input.CharLimit = 12000
 	input.Focus()
@@ -218,7 +224,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
 		}
 		m.syncViewport()
-		return m, m.watch()
+		watch := m.watch()
+		if m.state.Status == "failed" || m.state.Status == "pending_confirmation" {
+			return m, tea.Batch(watch, m.failure())
+		}
+		return m, watch
 	case actionMsg:
 		if msg.generation != m.generation || msg.sessionID != m.state.ID {
 			return m, nil
@@ -236,10 +246,17 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.partial.Reset()
 			m.partialOp = ""
 		} else {
+			if msg.name == "开始任务" && msg.state.ID != "" {
+				id, revision := msg.state.ID, msg.state.Revision
+				return m, m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
+			}
 			m.status = fmt.Sprintf("%s完成：%s（revision %d）", msg.name, m.state.Status, m.state.Revision)
 			m.partial.Reset()
 			m.partialOp = ""
 			m.activeNode, m.activeStep = "", 0
+		}
+		if msg.name == "失败查询" {
+			return m, nil
 		}
 		return m, m.refresh()
 	case refreshMsg:
@@ -270,12 +287,43 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.cursor = msg.cursor
 		}
 		m.syncViewport()
+		if m.state.Status == "failed" || m.state.Status == "pending_confirmation" {
+			return m, m.failure()
+		}
+		return m, nil
+	case sessionsMsg:
+		if msg.generation != m.generation {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.status = "会话列表读取失败：" + msg.err.Error()
+			return m, nil
+		}
+		m.log = append(m.log, "最近创建的会话（使用 /switch ID 打开）：")
+		for _, item := range msg.sessions {
+			m.log = append(m.log, fmt.Sprintf("%s · %s · %s", item.ID, item.Status, item.WorkDir))
+		}
+		if len(msg.sessions) == 0 {
+			m.log = append(m.log, "暂无会话")
+		}
+		m.syncViewport()
 		return m, nil
 	case failureMsg:
 		if msg.generation != m.generation || msg.sessionID != m.state.ID {
 			return m, nil
 		}
 		m.status = fmt.Sprintf("失败状态 %s（revision %d）；可恢复操作：%s", msg.failure.Status, msg.failure.Revision, strings.Join(msg.failure.Recovery, ", "))
+		for _, action := range msg.failure.Actions {
+			m.log = append(m.log, fmt.Sprintf("动作 %s · 结果已知：%t", action.Key, action.HasResult))
+		}
+		for _, option := range msg.failure.Recovery {
+			switch option {
+			case "retry":
+				m.log = append(m.log, "可用：/retry [动作键]，先核查失败原因和动作结果")
+			case "confirm":
+				m.log = append(m.log, "可用：/confirm 动作键 JSON，确认实际结果")
+			}
+		}
 		for _, event := range msg.failure.Events {
 			m.log = append(m.log, renderEvent(event))
 		}
@@ -363,6 +411,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.Reset()
 			m.input.Focus()
 			if text == "" {
+				if m.state.Status == "paused" {
+					return m, m.submit("/continue")
+				}
 				return m, nil
 			}
 			return m, m.submit(text)
@@ -391,7 +442,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
 		m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
 		return nil
 	}
@@ -402,7 +453,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
 		m.status = "工作流使用固定响应；输入 /demo 选择离线演示"
 		return nil
 	}
@@ -462,17 +513,23 @@ func (m *model) submit(text string) tea.Cmd {
 			return m.perform("确认动作结果", func() (session.Session, error) {
 				return m.backend.Confirm(m.ctx, id, revision, key, parsed)
 			})
-		case "/failure":
-			id, generation := m.state.ID, m.generation
-			return func() tea.Msg {
-				failure, err := m.backend.Failure(m.ctx, id)
-				if err != nil {
-					return actionMsg{name: "失败查询", err: err, sessionID: id, generation: generation}
-				}
-				return failureMsg{failure: failure, sessionID: id, generation: generation}
+		case "/sessions":
+			lister, ok := m.backend.(interface {
+				RecentSessions(context.Context) ([]session.Session, error)
+			})
+			if !ok {
+				m.status = "远程会话列表尚不可用；请使用 /switch ID"
+				return nil
 			}
+			generation := m.generation
+			return func() tea.Msg {
+				sessions, err := lister.RecentSessions(m.ctx)
+				return sessionsMsg{sessions: sessions, err: err, generation: generation}
+			}
+		case "/failure":
+			return m.failure()
 		case "/help":
-			m.log = append(m.log, "命令：/demo 确认离线演示；/model 确认工作流绑定模型；普通文本追加消息；/run 推进一步；/continue 继续；/new 新会话；/switch ID 切换；/failure 查看恢复选项；/confirm KEY JSON；/retry [KEY]；Ctrl+C 退出。")
+			m.log = append(m.log, "命令：/demo 确认离线演示；/model 确认工作流绑定模型；ready 状态输入任务即可开始；暂停时 Enter 继续；普通文本追加消息；/run 推进一步；/continue 继续；/new 新会话；/sessions 查看会话；/switch ID 切换；/failure 查看恢复选项；/confirm KEY JSON；/retry [KEY]；Ctrl+C 退出。")
 			m.syncViewport()
 			return nil
 		default:
@@ -485,7 +542,22 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	}
 	id, revision := m.state.ID, m.state.Revision
-	return m.perform("追加消息", func() (session.Session, error) { return m.backend.Append(m.ctx, id, revision, text) })
+	name := "追加消息"
+	if m.state.Status == "ready" {
+		name = "开始任务"
+	}
+	return m.perform(name, func() (session.Session, error) { return m.backend.Append(m.ctx, id, revision, text) })
+}
+
+func (m *model) failure() tea.Cmd {
+	id, generation := m.state.ID, m.generation
+	return func() tea.Msg {
+		failure, err := m.backend.Failure(m.ctx, id)
+		if err != nil {
+			return actionMsg{name: "失败查询", err: err, sessionID: id, generation: generation}
+		}
+		return failureMsg{failure: failure, sessionID: id, generation: generation}
+	}
 }
 
 type failureMsg struct {
@@ -516,6 +588,9 @@ func (m *model) View() string {
 	if step, total, title := m.currentStep(); total > 0 {
 		fmt.Fprintf(&b, "当前步骤 %d/%d · %s\n", step, total, title)
 	}
+	if m.state.Status == "paused" {
+		b.WriteString("已暂停 · 按 Enter 继续 · ")
+	}
 	b.WriteString(mutedStyle.Render(m.status))
 	b.WriteString("\n\n")
 	b.WriteString(m.graphView())
@@ -528,7 +603,7 @@ func (m *model) View() string {
 	b.WriteString("\n\n")
 	b.WriteString(m.input.View())
 	b.WriteString("\n")
-	b.WriteString(mutedStyle.Render("/run /continue /new /switch ID /demo /model /failure /retry /confirm /help · ↑↓ 滚动 · Ctrl+C 退出"))
+	b.WriteString(mutedStyle.Render("/run /continue /new /sessions /switch ID /demo /model /failure /retry /confirm /help · ↑↓ 滚动 · Ctrl+C 退出"))
 	return b.String()
 }
 

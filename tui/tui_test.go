@@ -15,6 +15,7 @@ import (
 )
 
 type testBackend struct {
+	appendErr        error
 	appendedID       string
 	appendedRevision int64
 	appendedText     string
@@ -34,7 +35,7 @@ func (b *testBackend) Status(context.Context, string) (session.Session, error) {
 }
 func (b *testBackend) Append(_ context.Context, id string, revision int64, text string) (session.Session, error) {
 	b.appendedID, b.appendedRevision, b.appendedText = id, revision, text
-	return session.Session{ID: id, Revision: revision + 1, Status: "ready"}, nil
+	return session.Session{ID: id, Revision: revision + 1, Status: "ready"}, b.appendErr
 }
 func (b *testBackend) Advance(_ context.Context, id string, revision int64) (session.Session, error) {
 	b.advancedID, b.advancedRevision = id, revision
@@ -254,3 +255,54 @@ func TestSSETransientFramesDoNotAdvanceDurableCursor(t *testing.T) {
 func textinputModelForTest() textinput.Model { return textinput.New() }
 
 var _ tea.Model = (*model)(nil)
+
+func TestTaskStartsOnlyAfterAppendSucceeds(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		b := &testBackend{}
+		if fail {
+			b.appendErr = fmt.Errorf("connection lost")
+		}
+		m := model{ctx: context.Background(), backend: b, state: session.Session{ID: "s", Revision: 2, Status: "ready"}, demoAllowed: true}
+		cmd := m.submit("inspect")
+		_, next := m.Update(cmd())
+		if fail {
+			if b.advancedID != "" {
+				t.Fatal("advanced after uncertain append")
+			}
+			continue
+		}
+		if next == nil {
+			t.Fatal("missing advance")
+		}
+		msg := next().(actionMsg)
+		if b.advancedID != "s" || b.advancedRevision != 3 || msg.err != nil {
+			t.Fatalf("advance: %+v", b)
+		}
+	}
+}
+
+func TestPausedEmptyEnterContinues(t *testing.T) {
+	b := &testBackend{}
+	m := model{ctx: context.Background(), backend: b, state: session.Session{ID: "s", Revision: 4, Status: "paused"}, input: textinputModelForTest(), demoAllowed: true}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("missing continue")
+	}
+	cmd()
+	if b.advancedID != "s" || b.advancedRevision != 4 {
+		t.Fatalf("advance: %+v", b)
+	}
+}
+
+func TestFailureRefreshShowsDiagnosisAndRecovery(t *testing.T) {
+	b := &testBackend{}
+	m := model{ctx: context.Background(), backend: b, state: session.Session{ID: "s", Status: "failed"}, input: textinputModelForTest()}
+	_, cmd := m.Update(refreshMsg{sessionID: "s", state: m.state})
+	if cmd == nil {
+		t.Fatal("missing failure query")
+	}
+	_, _ = m.Update(failureMsg{sessionID: "s", failure: session.Failure{Status: "failed", Recovery: []string{"retry"}, Events: []session.Event{{Type: "failure_diagnostic", Data: []byte(`{"code":"model_timeout"}`)}}}})
+	if !strings.Contains(m.status, "retry") || !strings.Contains(strings.Join(m.log, "\n"), "model_timeout") || !strings.Contains(strings.Join(m.log, "\n"), "/retry") {
+		t.Fatalf("status=%s log=%v", m.status, m.log)
+	}
+}

@@ -122,6 +122,11 @@ func (s *Service) Status(ctx context.Context, id string) (session.Session, error
 	return s.store.Status(ctx, id)
 }
 
+// RecentSessions lists recently created sessions for interactive selection.
+func (s *Service) RecentSessions(ctx context.Context) ([]session.Session, error) {
+	return s.store.RecentSessions(ctx)
+}
+
 // Workflow returns the immutable definition pinned to a session.
 func (s *Service) Workflow(ctx context.Context, id string) (workflow.Definition, error) {
 	state, err := s.store.Status(ctx, id)

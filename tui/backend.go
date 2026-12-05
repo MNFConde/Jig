@@ -44,6 +44,9 @@ type Backend interface {
 
 type LocalBackend struct{ Service *core.Service }
 
+func (b LocalBackend) RecentSessions(ctx context.Context) ([]session.Session, error) {
+	return b.Service.RecentSessions(ctx)
+}
 func (b LocalBackend) Create(ctx context.Context, workDir string) (session.Session, error) {
 	return b.Service.Create(ctx, workDir)
 }

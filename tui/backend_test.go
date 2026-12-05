@@ -313,3 +313,77 @@ func nextBackendItem(t *testing.T, stream <-chan StreamItem) StreamItem {
 		return StreamItem{}
 	}
 }
+
+func TestTaskAppendConnectionLossDoesNotResendOrAdvance(t *testing.T) {
+	var posts atomic.Int32
+	var advances atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			posts.Add(1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		case strings.HasSuffix(r.URL.Path, "/step"):
+			advances.Add(1)
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			_, _ = io.WriteString(w, `{"session":{"session_id":"s","revision":1,"status":"ready"},"events":[],"next_cursor":0}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	backend, err := NewHTTPBackend(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := model{ctx: context.Background(), backend: backend, state: session.Session{ID: "s", Revision: 0, Status: "ready"}, demoAllowed: true}
+	action := m.submit("task")
+	_, refresh := m.Update(action())
+	if refresh == nil {
+		t.Fatal("missing state refresh")
+	}
+	_, _ = m.Update(refresh())
+	if posts.Load() != 1 || advances.Load() != 0 || m.state.Revision != 1 {
+		t.Fatalf("posts=%d advances=%d state=%+v", posts.Load(), advances.Load(), m.state)
+	}
+}
+
+func TestAdvanceConnectionLossRefreshesWithoutResending(t *testing.T) {
+	var steps atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/step") {
+			steps.Add(1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			_, _ = io.WriteString(w, `{"session":{"session_id":"s","revision":2,"status":"paused"},"events":[],"next_cursor":0}`)
+			return
+		}
+		t.Errorf("unexpected request %s", r.URL.Path)
+	}))
+	defer server.Close()
+	backend, err := NewHTTPBackend(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := model{ctx: context.Background(), backend: backend, state: session.Session{ID: "s", Revision: 1, Status: "ready"}, demoAllowed: true}
+	action := m.submit("/run")
+	_, refresh := m.Update(action())
+	if refresh == nil {
+		t.Fatal("missing state refresh")
+	}
+	_, _ = m.Update(refresh())
+	if steps.Load() != 1 || m.state.Revision != 2 || m.state.Status != "paused" {
+		t.Fatalf("steps=%d state=%+v", steps.Load(), m.state)
+	}
+}

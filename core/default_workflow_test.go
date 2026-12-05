@@ -2,9 +2,16 @@ package core
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"jig/workflow"
 )
@@ -94,5 +101,154 @@ func TestConcurrentDefaultInitializationAndCustomPublish(t *testing.T) {
 	restored, err := reopened.Workflow(ctx, state.ID)
 	if err != nil || restored.Version != pub.Version {
 		t.Fatalf("reopened=%+v err=%v", restored, err)
+	}
+}
+
+func TestRecentSessionsSurviveReopen(t *testing.T) {
+	ctx := context.Background()
+	db := filepath.Join(t.TempDir(), "state.db")
+	dir := t.TempDir()
+	svc, err := Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.Create(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := svc.Create(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	svc, err = Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	items, err := svc.RecentSessions(ctx)
+	if err != nil || len(items) != 2 || items[0].ID != second.ID || items[1].ID != first.ID || items[1].WorkDir != dir {
+		t.Fatalf("sessions=%+v err=%v", items, err)
+	}
+	if got, err := svc.Status(ctx, first.ID); err != nil || got.WorkflowVersion != first.WorkflowVersion {
+		t.Fatalf("reopened=%+v err=%v", got, err)
+	}
+}
+
+func TestModelCredentialFailureRequiresExplicitRetry(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer corrected" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "Node: split") {
+			writeMockModelMessage(w, `{"steps":[{"id":"inspect","title":"Inspect"}]}`)
+			return
+		}
+		writeMockModelMessage(w, "Done.")
+	}))
+	defer server.Close()
+	t.Setenv("JIG_TEST_RECOVERY_KEY", "expired")
+	svc, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetDefaultModel(&workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", APIKeyEnv: "JIG_TEST_RECOVERY_KEY", TimeoutMS: 1000})
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := svc.Advance(ctx, state.ID, state.Revision)
+	if err == nil || failed.Status != "failed" {
+		t.Fatalf("failure=%+v err=%v", failed, err)
+	}
+	failure, err := svc.Failure(ctx, state.ID)
+	if err != nil || len(failure.Events) == 0 || !strings.Contains(string(failure.Events[0].Data), "model_request_failed") || !slices.Contains(failure.Recovery, "retry") {
+		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+	before := calls.Load()
+	t.Setenv("JIG_TEST_RECOVERY_KEY", "corrected")
+	if _, err := svc.Advance(ctx, state.ID, failed.Revision); err == nil || calls.Load() != before {
+		t.Fatal("failed session retried without authorization")
+	}
+	retry, err := svc.Retry(ctx, state.ID, failed.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.Advance(ctx, state.ID, retry.Revision)
+	if err != nil || (result.Status != "paused" && result.Status != "completed") || calls.Load() <= before {
+		t.Fatalf("result=%+v err=%v calls=%d", result, err, calls.Load())
+	}
+}
+
+func TestUnreachableModelLeavesRecoverableFailure(t *testing.T) {
+	ctx := t.Context()
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	address := server.URL
+	server.Close()
+	svc, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetDefaultModel(&workflow.ModelConfig{Model: "mock", BaseURL: address + "/v1", TimeoutMS: 1000})
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := svc.Advance(ctx, state.ID, state.Revision)
+	if err == nil || failed.Status != "failed" {
+		t.Fatalf("state=%+v err=%v", failed, err)
+	}
+	failure, err := svc.Failure(ctx, state.ID)
+	if err != nil || len(failure.Events) == 0 || !strings.Contains(string(failure.Events[0].Data), "model_request_failed") || !slices.Contains(failure.Recovery, "retry") {
+		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+}
+
+func TestCancelledModelRequestDoesNotCommitSuccess(t *testing.T) {
+	ctx := t.Context()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	svc, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetDefaultModel(&workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 10000})
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { _, err := svc.Advance(runCtx, state.ID, state.Revision); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("request ended before model started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("model request did not start")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled request reported success")
+	}
+	current, err := svc.Status(ctx, state.ID)
+	if err != nil || current.Status == "completed" {
+		t.Fatalf("state=%+v err=%v", current, err)
 	}
 }
