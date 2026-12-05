@@ -1,7 +1,7 @@
 ---
 type: guide
 status: active
-summary: "Jig 三平台候选包的安装、上手、工作流和恢复指南"
+summary: "Jig 三平台发布包的安装、上手、工作流和恢复指南"
 updated: 2026-12-04
 ---
 
@@ -9,7 +9,7 @@ updated: 2026-12-04
 
 Jig 用工作流组织 Agent 的规划、步骤执行和验证，CLI 每次调用完成一项操作，TUI 提供交互界面。会话、工作流版本和检查点保存在本地 SQLite 数据库中。
 
-## 支持范围与获取候选包
+## 支持范围与获取发布包
 
 首版交付 CLI 和 TUI；HTTP 后端与网页编辑器的首版交付范围为 Linux。已验证的候选包及原生运行环境如下，具体覆盖和人工抽查边界见[阶段 7 验收](../testing/phase7.md)：
 
@@ -19,7 +19,7 @@ Jig 用工作流组织 Agent 的规划、步骤执行和验证，CLI 每次调�
 | Windows amd64 | `jig-windows-amd64.zip`，包含 `jig.exe` | Windows Server 2025 `10.0.26100` amd64，CI |
 | macOS arm64 | `jig-darwin-arm64.tar.gz`，包含 `jig` | macOS 26.7.2 arm64 |
 
-这些结果只覆盖所列系统与架构。候选包来自提交 `00cf379` 的 [GitHub Actions 运行](https://github.com/MNFConde/Jig/actions/runs/47241541407)：登录 GitHub，在页面的 Artifacts 下载分别名为 `candidate-linux-amd64`、`candidate-windows-amd64`、`candidate-macos-arm64` 的文件，先解开下载的外层 ZIP，得到表中的归档。Actions 产物可能到期；仓库尚无本流程创建的正式 Release 或标签。需要从源码构建时见[开发检查](../../README.md#开发检查)。
+这些结果只覆盖所列系统与架构。从 [GitHub Releases](https://github.com/MNFConde/Jig/releases) 下载对应归档及 `SHA256SUMS.txt`；当前版本为 `v0.1.0`。需要从源码构建时见[开发检查](../../README.md#开发检查)。
 
 下面示例从归档所在目录执行。若示例安装目录已有 Jig，请先停止使用该目录的进程，并改用新的安装目录；升级时先按[升级说明](#升级与常见问题)备份数据。快速上手使用确定性的固定响应 Agent，不需要模型服务，也不会执行外部命令；示例工作流从仓库下载，需能访问 GitHub。演示数据库位于临时目录，系统可能清理它。长期使用时为数据库和工作目录选择持久位置，并放在安装目录之外。
 

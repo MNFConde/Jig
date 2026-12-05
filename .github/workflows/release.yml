@@ -1,0 +1,146 @@
+name: Build and release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jig-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - id: version
+        name: Read version and reject existing tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          output=$(go run ./cmd/jig --version)
+          [[ "$output" =~ ^jig\ version\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "Invalid release version: $output" >&2; exit 1; }
+          version=${BASH_REMATCH[1]}
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+            echo "Tag $tag already exists; existing releases are never overwritten" >&2
+            exit 1
+          else
+            status=$?
+            [ "$status" -eq 2 ] || exit "$status"
+          fi
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Build and verify (${{ matrix.platform }} ${{ matrix.arch }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: amd64
+            archive: jig-linux-amd64.tar.gz
+            executable: jig
+          - os: windows-latest
+            platform: windows
+            arch: amd64
+            archive: jig-windows-amd64.zip
+            executable: jig.exe
+          - os: macos-latest
+            platform: macos
+            arch: arm64
+            archive: jig-darwin-arm64.tar.gz
+            executable: jig
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONIOENCODING: utf-8
+      PNPM: corepack pnpm@11.25.0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v6
+        if: runner.os == 'Linux'
+        with:
+          node-version-file: .node-version
+      - name: Prepare Linux editor build tools
+        if: runner.os == 'Linux'
+        run: corepack enable
+      - name: Build archive
+        run: python tools/release/package.py --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}' --output dist
+      - name: Verify archive and version on native platform
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python tools/release/accept.py --archive 'dist/${{ matrix.archive }}' --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
+          python -c "import shutil; shutil.unpack_archive('dist/${{ matrix.archive }}', 'version-check')"
+          output=$(./version-check/${{ matrix.executable }} --version)
+          test "$output" = "jig version $RELEASE_VERSION" || { echo "Unexpected version: $output" >&2; exit 1; }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
+            echo "Tag $TAG already exists; refusing to overwrite it" >&2
+            exit 1
+          else
+            status=$?
+            [ "$status" -eq 2 ] || exit "$status"
+          fi
+          cd dist
+          sha256sum jig-linux-amd64.tar.gz jig-windows-amd64.zip jig-darwin-arm64.tar.gz > SHA256SUMS.txt
+          cat > release-notes.md <<NOTES
+          Jig $TAG：首个预览版本。CLI 和 TUI 支持 Linux amd64、Windows amd64、macOS arm64；HTTP 后端和网页编辑器的交付范围为 Linux。Agent 工具能力仍在完善中。
+
+          安装、上手、升级和支持范围请参阅 [用户手册](https://github.com/MNFConde/Jig/blob/$TAG/docs/guide/README.md)。下载后可用 SHA256SUMS.txt 校验归档。
+          NOTES
+          gh release create "$TAG" jig-linux-amd64.tar.gz jig-windows-amd64.zip jig-darwin-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jig $TAG" --notes-file release-notes.md

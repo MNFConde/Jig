@@ -77,7 +77,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 	root := &cobra.Command{
 		Use:           "jig",
 		Short:         "Jig workflow-driven agent",
-		Version:       "0.0.0-dev",
+		Version:       "0.1.0",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
