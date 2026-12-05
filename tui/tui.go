@@ -56,30 +56,33 @@ type streamClosedMsg struct {
 }
 
 type model struct {
-	ctx         context.Context
-	backend     Backend
-	workDir     string
-	initialID   string
-	state       session.Session
-	definition  workflow.Definition
-	events      []session.Event
-	cursor      int64
-	input       textinput.Model
-	viewport    viewport.Model
-	width       int
-	height      int
-	log         []string
-	partial     strings.Builder
-	partialOp   string
-	streamLost  bool
-	activeNode  string
-	activeStep  int
-	loading     bool
-	inFlight    bool
-	status      string
-	cancelWatch func()
-	stream      <-chan StreamItem
-	generation  uint64
+	ctx          context.Context
+	backend      Backend
+	workDir      string
+	initialID    string
+	state        session.Session
+	definition   workflow.Definition
+	events       []session.Event
+	cursor       int64
+	input        textinput.Model
+	viewport     viewport.Model
+	width        int
+	height       int
+	log          []string
+	partial      strings.Builder
+	partialOp    string
+	streamLost   bool
+	activeNode   string
+	activeStep   int
+	loading      bool
+	inFlight     bool
+	status       string
+	cancelWatch  func()
+	stream       <-chan StreamItem
+	generation   uint64
+	newSession   bool
+	demoAllowed  bool
+	modelAllowed bool
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -90,6 +93,10 @@ func Run(ctx context.Context, backend Backend, workDir, sessionID string) error 
 	input.CharLimit = 12000
 	input.Focus()
 	m := model{ctx: ctx, backend: backend, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
+	m.newSession = sessionID == ""
+	if selected, ok := backend.(interface{ OfflineSelected() bool }); ok {
+		m.demoAllowed = selected.OfflineSelected()
+	}
 	program := tea.NewProgram(&m, tea.WithContext(ctx), tea.WithAltScreen())
 	_, err := program.Run()
 	if err != nil {
@@ -203,6 +210,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.partial.Reset()
 		m.partialOp = ""
 		m.status = "会话已打开"
+		m.log = append(m.log, "内置工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其定义运行。")
+		if m.newSession && m.definition.Model == nil && !m.demoAllowed {
+			m.status = "工作流使用离线演示（固定响应）；输入 /demo 明确选择后才能操作"
+		}
+		if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed {
+			m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
+		}
 		m.syncViewport()
 		return m, m.watch()
 	case actionMsg:
@@ -370,6 +384,28 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	}
 	fields := strings.Fields(text)
+	if len(fields) > 0 && fields[0] == "/model" {
+		if m.newSession && m.demoAllowed && m.definition.Model != nil {
+			m.modelAllowed = true
+			m.status = "已确认使用工作流绑定的模型"
+		}
+		return nil
+	}
+	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+		m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
+		return nil
+	}
+	if len(fields) > 0 && fields[0] == "/demo" {
+		if m.newSession && m.definition.Model == nil {
+			m.demoAllowed = true
+			m.status = "已选择离线演示（固定响应，非真实模型）"
+		}
+		return nil
+	}
+	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+		m.status = "工作流使用固定响应；输入 /demo 选择离线演示"
+		return nil
+	}
 	if len(fields) > 0 && strings.HasPrefix(fields[0], "/") {
 		switch fields[0] {
 		case "/run", "/continue":
@@ -379,6 +415,12 @@ func (m *model) submit(text string) tea.Cmd {
 			id, revision := m.state.ID, m.state.Revision
 			return m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
 		case "/new":
+			m.newSession = true
+			m.modelAllowed = false
+			m.demoAllowed = false
+			if selected, ok := m.backend.(interface{ OfflineSelected() bool }); ok {
+				m.demoAllowed = selected.OfflineSelected()
+			}
 			m.inFlight = false
 			m.loading = true
 			m.status = "正在创建会话…"
@@ -389,6 +431,7 @@ func (m *model) submit(text string) tea.Cmd {
 				return nil
 			}
 			id := fields[1]
+			m.newSession = false
 			m.inFlight = false
 			m.loading = true
 			m.status = "正在切换会话…"
@@ -429,7 +472,7 @@ func (m *model) submit(text string) tea.Cmd {
 				return failureMsg{failure: failure, sessionID: id, generation: generation}
 			}
 		case "/help":
-			m.log = append(m.log, "命令：普通文本追加消息；/run 推进一步；/continue 继续；/new 新会话；/switch ID 切换；/failure 查看恢复选项；/confirm KEY JSON；/retry [KEY]；Ctrl+C 退出。")
+			m.log = append(m.log, "命令：/demo 确认离线演示；/model 确认工作流绑定模型；普通文本追加消息；/run 推进一步；/continue 继续；/new 新会话；/switch ID 切换；/failure 查看恢复选项；/confirm KEY JSON；/retry [KEY]；Ctrl+C 退出。")
 			m.syncViewport()
 			return nil
 		default:
@@ -460,6 +503,15 @@ func (m *model) View() string {
 	b.WriteString("\n")
 	if m.state.ID != "" {
 		fmt.Fprintf(&b, "会话 %s  ·  %-18s revision %d  ·  工作流 %s\n", m.state.ID, m.state.Status, m.state.Revision, shortVersion(m.state.WorkflowVersion))
+		dir := m.state.WorkDir
+		if dir == "" {
+			dir = "未知（服务端未提供）"
+		}
+		modelStatus := "离线演示（固定响应，非真实模型）"
+		if m.definition.Model != nil {
+			modelStatus = "OpenAI 兼容模型 · " + m.definition.Model.Model
+		}
+		fmt.Fprintf(&b, "工作目录 %s  ·  模型 %s\n", dir, modelStatus)
 	}
 	if step, total, title := m.currentStep(); total > 0 {
 		fmt.Fprintf(&b, "当前步骤 %d/%d · %s\n", step, total, title)
@@ -476,7 +528,7 @@ func (m *model) View() string {
 	b.WriteString("\n\n")
 	b.WriteString(m.input.View())
 	b.WriteString("\n")
-	b.WriteString(mutedStyle.Render("/run /continue /new /switch ID /failure /retry /confirm /help · ↑↓ 滚动 · Ctrl+C 退出"))
+	b.WriteString(mutedStyle.Render("/run /continue /new /switch ID /demo /model /failure /retry /confirm /help · ↑↓ 滚动 · Ctrl+C 退出"))
 	return b.String()
 }
 
@@ -533,7 +585,7 @@ func (m *model) graphRowLimit() int {
 	// and one conversation row visible before allocating space to the graph.
 	reserved := 1 + 1 + 1 + 3 + 1
 	if m.state.ID != "" {
-		reserved++
+		reserved += 2
 	}
 	if _, total, _ := m.currentStep(); total > 0 {
 		reserved++
@@ -617,7 +669,7 @@ func (m *model) syncViewport() {
 		graphRows := strings.Count(m.graphView(), "\n") + 1
 		fixedRows := 1 + 1 + 1 + graphRows + 4 // title, status, spacing, graph, viewport separators, input, and footer
 		if m.state.ID != "" {
-			fixedRows++
+			fixedRows += 2
 		}
 		if _, total, _ := m.currentStep(); total > 0 {
 			fixedRows++

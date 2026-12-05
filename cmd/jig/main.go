@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type options struct {
 	databaseSet bool
 	resolved    config.Config
 	format      string
+	modelInput  map[string]string
+	modelError  string
 }
 
 type response struct {
@@ -122,7 +125,22 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		configCmd.Flags().String(name, "", "runtime "+name)
 	}
 	root.AddCommand(configCmd)
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, jigtui.Run))
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func(ctx context.Context, backend jigtui.Backend, dir, id string) error {
+		if _, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
+			backend = requireModelSelection{Backend: backend}
+		}
+		if local, ok := backend.(jigtui.LocalBackend); ok && id == "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
+			model, err := jigtui.SetupModel(ctx, opts.modelInput, opts.modelError, dir, validateSetupModel)
+			if err != nil {
+				return err
+			}
+			local.Service.SetDefaultModel(model)
+			if model == nil {
+				backend = offlineSelected{Backend: local}
+			}
+		}
+		return jigtui.Run(ctx, backend, dir, id)
+	}))
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		explicit := map[string]string{}
 		for _, name := range []string{"db", "workdir", "model", "model-base-url", "api-key-env", "model-timeout-ms", "listen", "server"} {
@@ -162,6 +180,42 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			}
 		}
 		opts.resolved, err = config.Resolve(explicit, lookup, defaults, remote)
+		if cmd.Name() == "tui" && !remote {
+			modelNames := map[string]string{"model": "JIG_MODEL", "model-base-url": "JIG_MODEL_BASE_URL", "api-key-env": "JIG_API_KEY_ENV", "model-timeout-ms": "JIG_MODEL_TIMEOUT_MS"}
+			opts.modelInput = make(map[string]string)
+			for name, env := range modelNames {
+				if v, ok := explicit[name]; ok {
+					opts.modelInput[name] = v
+				} else if v, ok := os.LookupEnv(env); ok {
+					opts.modelInput[name] = v
+				}
+			}
+			if err != nil {
+				modelErr := err
+				clean := make(map[string]string)
+				for k, v := range explicit {
+					if _, ok := modelNames[k]; !ok {
+						clean[k] = v
+					}
+				}
+				cleanLookup := func(name string) (string, bool) {
+					for _, env := range modelNames {
+						if name == env {
+							return "", false
+						}
+					}
+					return os.LookupEnv(name)
+				}
+				var cleanErr error
+				opts.resolved, cleanErr = config.Resolve(clean, cleanLookup, defaults, false)
+				if cleanErr == nil {
+					opts.modelError = modelErr.Error()
+					err = nil
+				} else {
+					err = cleanErr
+				}
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", session.ErrInvalid, err)
 		}
@@ -200,6 +254,49 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return code
+}
+
+func validateSetupModel(fields map[string]string) (*core.DefaultModelConfig, error) {
+	explicit := map[string]string{"db": "setup.db", "model": fields["model"], "model-base-url": fields["model-base-url"]}
+	keyEnv := fields["api-key-env"]
+	if keyEnv != "" {
+		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(keyEnv) {
+			return nil, errors.New("api-key-env: must name an environment variable")
+		}
+		explicit["api-key-env"] = "JIG_SETUP_CREDENTIAL_REFERENCE"
+	}
+	if fields["model-timeout-ms"] != "" {
+		explicit["model-timeout-ms"] = fields["model-timeout-ms"]
+	}
+	lookup := func(name string) (string, bool) {
+		if name == "JIG_SETUP_CREDENTIAL_REFERENCE" {
+			return os.LookupEnv(keyEnv)
+		}
+		switch name {
+		case "JIG_DB", "JIG_WORKDIR", "JIG_MODEL", "JIG_MODEL_BASE_URL", "JIG_API_KEY_ENV", "JIG_MODEL_TIMEOUT_MS", "JIG_LISTEN", "JIG_SERVER":
+			return "", false
+		}
+		return os.LookupEnv(name)
+	}
+	cfg, err := config.Resolve(explicit, lookup, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	timeout, err := strconv.Atoi(cfg.Values["model-timeout-ms"].Value)
+	if err != nil {
+		return nil, err
+	}
+	return &core.DefaultModelConfig{Model: cfg.Values["model"].Value, BaseURL: cfg.Values["model-base-url"].Value, APIKeyEnv: keyEnv, TimeoutMS: timeout}, nil
+}
+
+type requireModelSelection struct{ jigtui.Backend }
+
+type offlineSelected struct{ jigtui.Backend }
+
+func (offlineSelected) OfflineSelected() bool { return true }
+
+func (b requireModelSelection) Create(context.Context, string) (session.Session, error) {
+	return session.Session{}, errors.New("创建新会话前请重新运行 jig tui 并选择模型或离线演示")
 }
 
 func serveCommand(open openService, wrap bindAction, workDir func() string) *cobra.Command {

@@ -85,6 +85,20 @@ func TestTUIShowsLiveOutputAndCurrentStep(t *testing.T) {
 	}
 }
 
+func TestSessionShowsBoundModelAndDirectory(t *testing.T) {
+	m := model{state: session.Session{ID: "s", WorkDir: "/project"}, input: textinputModelForTest()}
+	view := m.View()
+	if !strings.Contains(view, "/project") || !strings.Contains(view, "离线演示（固定响应，非真实模型）") {
+		t.Fatalf("missing offline status or directory: %s", view)
+	}
+	m.state.WorkDir = ""
+	m.definition.Model = &workflow.ModelConfig{Model: "example"}
+	view = m.View()
+	if !strings.Contains(view, "未知（服务端未提供）") || !strings.Contains(view, "OpenAI 兼容模型 · example") || strings.Contains(view, "离线演示") {
+		t.Fatalf("incorrect remote or model status: %s", view)
+	}
+}
+
 func TestViewKeepsSessionHeaderVisibleWithLargeGraph(t *testing.T) {
 	nodes := []workflow.Node{
 		{ID: "plan", Kind: "plan"}, {ID: "split", Kind: "split"},
