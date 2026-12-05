@@ -23,6 +23,7 @@ func TestCreateSessionResolvesWorkdirOnServer(t *testing.T) {
 		omit, invalid       bool
 	}{
 		{name: "omitted", omit: true, target: cwd},
+		{name: "configured default", omit: true, target: target},
 		{name: "relative", input: relative, target: target},
 		{name: "missing", input: filepath.Join(target, "does-not-exist"), invalid: true},
 	} {
@@ -42,7 +43,11 @@ func TestCreateSessionResolvesWorkdirOnServer(t *testing.T) {
 			req.Host = "127.0.0.1"
 			req.Header.Set("Content-Type", "application/json")
 			resp := httptest.NewRecorder()
-			handler.ServeHTTP(resp, req)
+			currentHandler := handler
+			if tc.name == "configured default" {
+				currentHandler = NewWithWorkDir(svc, target)
+			}
+			currentHandler.ServeHTTP(resp, req)
 			if tc.invalid {
 				var failure struct {
 					Error struct {

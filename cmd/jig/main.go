@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"jig/config"
 	"jig/core"
 	"jig/session"
 	jigtui "jig/tui"
@@ -34,8 +35,10 @@ func main() {
 }
 
 type options struct {
-	database string
-	format   string
+	database    string
+	databaseSet bool
+	resolved    config.Config
+	format      string
 }
 
 type response struct {
@@ -88,6 +91,9 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 	root.SetErr(stderr)
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().StringVar(&opts.database, "db", "", "SQLite database path")
+	for _, name := range []string{"model", "model-base-url", "api-key-env", "model-timeout-ms"} {
+		root.PersistentFlags().String(name, "", "runtime "+name)
+	}
 	root.PersistentFlags().StringVar(&opts.format, "format", "json", "output format (json or jsonl for events)")
 	wrap := func(cmd *cobra.Command, operation action) {
 		cmd.RunE = func(cmd *cobra.Command, args []string) (err error) {
@@ -99,7 +105,76 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			return err
 		}
 	}
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap), editorCommand(opts.open, wrap), tuiCommand(opts.open, jigtui.Run))
+	migrate := &cobra.Command{Use: "migrate-db SOURCE DESTINATION", Short: "Copy a stopped database using a consistent SQLite backup", Args: cobra.ExactArgs(2)}
+	wrap(migrate, func(ctx context.Context, args []string) (response, error) {
+		if err := session.BackupDatabase(ctx, args[0], args[1]); err != nil {
+			return response{}, err
+		}
+		return response{Status: "migrated"}, nil
+	})
+	root.AddCommand(migrate)
+	configCmd := &cobra.Command{Use: "config", Short: "Show effective runtime configuration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(opts.resolved.Redacted())
+	}}
+	for _, name := range []string{"workdir", "listen", "server"} {
+		configCmd.Flags().String(name, "", "runtime "+name)
+	}
+	root.AddCommand(configCmd)
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, jigtui.Run))
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		explicit := map[string]string{}
+		for _, name := range []string{"db", "workdir", "model", "model-base-url", "api-key-env", "model-timeout-ms", "listen", "server"} {
+			f := cmd.Flags().Lookup(name)
+			if f == nil {
+				f = cmd.InheritedFlags().Lookup(name)
+			}
+			if f != nil && f.Changed {
+				explicit[name] = f.Value.String()
+			}
+		}
+		opts.databaseSet = cmd.Flags().Changed("db") || cmd.InheritedFlags().Changed("db")
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		listen := "127.0.0.1:8080"
+		if cmd.Name() == "editor" {
+			listen = "127.0.0.1:0"
+		}
+		defaults := map[string]string{"db": filepath.Join(filepath.Dir(exe), "state.db"), "workdir": ".", "model-timeout-ms": "30000", "listen": listen}
+		server := explicit["server"]
+		if server == "" {
+			server, _ = os.LookupEnv("JIG_SERVER")
+		}
+		remote := cmd.Name() == "tui" && server != ""
+		lookup := os.LookupEnv
+		if remote {
+			for _, name := range []string{"db", "model", "model-base-url", "api-key-env", "model-timeout-ms", "listen"} {
+				delete(explicit, name)
+			}
+			lookup = func(name string) (string, bool) {
+				if name == "JIG_SERVER" || name == "JIG_WORKDIR" {
+					return os.LookupEnv(name)
+				}
+				return "", false
+			}
+		}
+		opts.resolved, err = config.Resolve(explicit, lookup, defaults, remote)
+		if err != nil {
+			return fmt.Errorf("%w: %v", session.ErrInvalid, err)
+		}
+		for _, name := range []string{"workdir", "listen", "server"} {
+			if remote && name == "workdir" && opts.resolved.Values[name].Source == "default" {
+				continue
+			}
+			if f := cmd.Flags().Lookup(name); f != nil {
+				if err := f.Value.Set(opts.resolved.Values[name].Value); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	cmd, err := root.ExecuteContextC(ctx)
 	if !called && err == nil {
 		return 0
@@ -125,10 +200,11 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 	return code
 }
 
-func serveCommand(open openService, wrap bindAction) *cobra.Command {
-	var address string
+func serveCommand(open openService, wrap bindAction, workDir func() string) *cobra.Command {
+	var address, directory string
 	cmd := &cobra.Command{Use: "serve", Short: "Run the HTTP API server", Args: cobra.NoArgs}
 	cmd.Flags().StringVar(&address, "listen", "127.0.0.1:8080", "HTTP listen address")
+	cmd.Flags().StringVar(&directory, "workdir", ".", "default server working directory")
 	wrap(cmd, func(ctx context.Context, _ []string) (response, error) {
 		if strings.TrimSpace(address) == "" {
 			return response{}, fmt.Errorf("%w: listen address is required", session.ErrInvalid)
@@ -138,7 +214,7 @@ func serveCommand(open openService, wrap bindAction) *cobra.Command {
 			return response{}, err
 		}
 		defer svc.Close()
-		server := &http.Server{Addr: address, Handler: web.New(svc), ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Addr: address, Handler: web.NewWithWorkDir(svc, workDir()), ReadHeaderTimeout: 5 * time.Second}
 		closed := make(chan struct{})
 		go func() {
 			select {
@@ -319,7 +395,7 @@ func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, s
 				defer service.Close()
 				backend = jigtui.LocalBackend{Service: service}
 			}
-			if workDir == "" {
+			if workDir == "" && serverURL == "" {
 				workDir = "."
 			}
 			return runTUI(cmd.Context(), backend, workDir, sessionID)
@@ -327,7 +403,7 @@ func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, s
 	}
 	cmd.Flags().StringVar(&serverURL, "server", "", "connect to an existing Jig HTTP service")
 	cmd.Flags().StringVar(&sessionID, "session", "", "open an existing session instead of creating one")
-	cmd.Flags().StringVar(&workDir, "workdir", ".", "working directory for a newly created session")
+	cmd.Flags().StringVar(&workDir, "workdir", "", "working directory for a newly created session")
 	return cmd
 }
 
@@ -370,19 +446,81 @@ func writeResponse(w io.Writer, result response, jsonl bool) error {
 }
 
 func (o *options) open(ctx context.Context) (*core.Service, error) {
-	path := o.database
-	if path == "" {
-		dataHome := os.Getenv("XDG_DATA_HOME")
-		if dataHome == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-			dataHome = filepath.Join(home, ".local", "share")
-		}
-		path = filepath.Join(dataHome, "jig", "state.db")
+	path, err := databasePath(o.database, o.databaseSet)
+	if err != nil {
+		return nil, err
 	}
-	return core.Open(ctx, path)
+	svc, err := core.Open(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("database %q: %w; choose a writable path with --db or JIG_DB", path, err)
+	}
+	return svc, nil
+}
+
+func databasePath(explicit string, set bool) (string, error) {
+	path := explicit
+	source := "--db"
+	if !set {
+		path, set = os.LookupEnv("JIG_DB")
+		source = "JIG_DB"
+	}
+	if set {
+		if strings.TrimSpace(path) == "" {
+			return "", fmt.Errorf("%w: %s must not be empty; provide a database path", session.ErrInvalid, source)
+		}
+		return filepath.Abs(path)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable for default database: %w; specify --db or JIG_DB", err)
+	}
+	path = filepath.Join(filepath.Dir(exe), "state.db")
+	dataHome := os.Getenv("XDG_DATA_HOME")
+	if dataHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve legacy database: %w; specify --db or JIG_DB", err)
+		}
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	legacy, err := filepath.Abs(filepath.Join(dataHome, "jig", "state.db"))
+	if err != nil {
+		return "", err
+	}
+	return chooseDefaultDatabase(path, legacy)
+}
+
+func chooseDefaultDatabase(path, legacy string) (string, error) {
+	inspect := func(name string) (os.FileInfo, error) {
+		_, err := os.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		return os.Stat(name)
+	}
+	newInfo, newErr := inspect(path)
+	oldInfo, oldErr := inspect(legacy)
+	if newErr != nil && !os.IsNotExist(newErr) {
+		return "", fmt.Errorf("inspect database %q: %w", path, newErr)
+	}
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return "", fmt.Errorf("inspect legacy database %q: %w", legacy, oldErr)
+	}
+	// A dangling symlink is an existing but unusable database, never an absent one.
+	if newErr != nil {
+		if _, err := os.Lstat(path); err == nil {
+			return "", fmt.Errorf("inspect database %q: %w", path, newErr)
+		}
+	}
+	if oldErr != nil {
+		if _, err := os.Lstat(legacy); err == nil {
+			return "", fmt.Errorf("inspect legacy database %q: %w", legacy, oldErr)
+		}
+	}
+	if oldErr == nil && !(newErr == nil && os.SameFile(newInfo, oldInfo)) {
+		return "", fmt.Errorf("legacy database %q exists (new location %q); choose --db or JIG_DB explicitly, or back up and migrate it before using the new location", legacy, path)
+	}
+	return path, nil
 }
 
 type openService func(context.Context) (*core.Service, error)

@@ -7,7 +7,7 @@ PNPM ?= pnpm
 check: check-go check-web
 
 check-go:
-	@files="$$(gofmt -l cmd command core modeladapter session workflow tools tui web tests)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
+	@files="$$(gofmt -l cmd command config core modeladapter session workflow tools tui web tests)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
 	go vet ./...
 	go test ./...
 

@@ -16,10 +16,11 @@ import (
 	"testing"
 
 	"jig/modeladapter"
+	"jig/session"
 	"jig/workflow"
 )
 
-func TestResumeReusesDurableCommandResult(t *testing.T) {
+func TestResumeReusesDurableCommandResultAfterBackup(t *testing.T) {
 	ctx := t.Context()
 	t.Setenv("JIG_COMMAND_HELPER", "append")
 	workDir := t.TempDir()
@@ -75,7 +76,11 @@ func TestResumeReusesDurableCommandResult(t *testing.T) {
 	if err := service.Close(); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := Open(ctx, db)
+	migrated := filepath.Join(workDir, "migrated.db")
+	if err := session.BackupDatabase(ctx, db, migrated); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := Open(ctx, migrated)
 	if err != nil {
 		t.Fatal(err)
 	}

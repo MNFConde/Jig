@@ -18,7 +18,7 @@ func TestRemoteTUIForwardsWorkdirToServer(t *testing.T) {
 		setFlag          bool
 		bad              bool
 	}{
-		{name: "default uses server directory", want: "."},
+		{name: "default uses server directory", want: ""},
 		{name: "relative path", flag: "../server-work", want: "../server-work", setFlag: true},
 		{name: "foreign absolute path", flag: `C:\server\work`, want: `C:\server\work`, setFlag: true},
 		{name: "invalid path from server", flag: "missing", want: "missing", setFlag: true, bad: true},

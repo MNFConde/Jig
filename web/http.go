@@ -22,10 +22,18 @@ import (
 
 const maxRequestBody = 1 << 20
 
-type API struct{ service *core.Service }
+type API struct {
+	service *core.Service
+	workDir string
+}
 
 func New(service *core.Service) http.Handler {
-	a := &API{service: service}
+	return NewWithWorkDir(service, ".")
+}
+
+// NewWithWorkDir sets the server-side default for new sessions.
+func NewWithWorkDir(service *core.Service, workDir string) http.Handler {
+	a := &API{service: service, workDir: workDir}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)
 	mux.HandleFunc("POST /api/v1/workflows/validate", a.workflow(false))
@@ -213,7 +221,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.WorkDir == "" {
-		req.WorkDir = "."
+		req.WorkDir = a.workDir
 	}
 	s, err := a.service.Create(r.Context(), req.WorkDir)
 	if err != nil {

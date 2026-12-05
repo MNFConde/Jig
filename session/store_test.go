@@ -726,3 +726,21 @@ func TestEmptyActionResultIsDifferentFromUnknownResult(t *testing.T) {
 		t.Fatalf("saving the same empty result again: %v", err)
 	}
 }
+
+func TestBackupDatabaseFailureLeavesNoDestination(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "invalid.db")
+	target := filepath.Join(root, "backup.db")
+	if err := os.WriteFile(source, []byte("not a SQLite database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := BackupDatabase(t.Context(), source, target); err == nil {
+		t.Fatal("invalid database accepted")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("incomplete destination published: %v", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("source removed: %v", err)
+	}
+}

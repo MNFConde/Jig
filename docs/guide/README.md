@@ -145,6 +145,7 @@ Linux 归档中的 `web/dist` 必须保留在 `jig` 旁边的相对位置。使�
 - `pending_confirmation`：动作结果未知；按上面的确认或显式重试流程处理，避免误重跑已有副作用。
 - 找不到编辑器资源：确认使用 Linux 包且 `web/dist` 与程序相邻，或通过 `--assets` 指向资源；恢复资源后重新启动。
 - 模型请求失败：检查模型服务、地址和凭据环境变量，再查询失败诊断并按可用恢复操作处理。默认固定响应示例不依赖模型。
-- 默认数据库位置为 `$XDG_DATA_HOME/jig/state.db`，未设置时为用户主目录下 `.local/share/jig/state.db`；Windows 同样按 `XDG_DATA_HOME` 或用户主目录解析。所有平台均可显式传 `--db PATH`。数据库应使用具有本机锁和文件身份语义的文件系统。
+- 默认数据库位于可执行文件旁的 `state.db`；可使用 `--db PATH` 或 `JIG_DB` 选择持久位置。旧版默认库位于 `$XDG_DATA_HOME/jig/state.db`，未设置时为用户主目录下 `.local/share/jig/state.db`。检测到旧库时 Jig 会要求显式选择，避免误建空库。停止所有使用该库的 Jig 进程后，可运行 `jig migrate-db OLD_PATH NEW_PATH` 创建 SQLite 一致性备份；目标必须不存在，源库会保留。之后通过 `--db NEW_PATH` 或 `JIG_DB` 使用它。替换程序目录前应备份库或将其迁到持久目录。数据库应使用具有本机锁和文件身份语义的文件系统。
+- `jig config` 显示运行配置及来源，优先级为显式参数、`JIG_` 环境变量、默认值。模型配置暂供后续默认工作流使用，当前自定义工作流仍以发布的模型设置为准。
 
 更完整的命令、退出码与事件格式见[首版契约](../10-contracts.md#事件与集成-cli)；项目文档从[文档地图](../README.md)进入。
