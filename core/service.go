@@ -17,9 +17,10 @@ import (
 )
 
 type Service struct {
-	store   *session.Store
-	agent   workflow.Agent
-	outputs *outputHub
+	store        *session.Store
+	agent        workflow.Agent
+	outputs      *outputHub
+	defaultModel *workflow.ModelConfig
 }
 
 var (
@@ -103,7 +104,11 @@ func (s *Service) Create(ctx context.Context, workDir string) (session.Session, 
 	if !info.IsDir() {
 		return session.Session{}, fmt.Errorf("%w: work directory %q is not a directory", session.ErrInvalid, path)
 	}
-	return s.store.Create(ctx, path)
+	base, snapshot, bound, boundSnapshot, err := s.defaultSnapshots(ctx)
+	if err != nil {
+		return session.Session{}, err
+	}
+	return s.store.CreateWithDefault(ctx, path, base.Version, snapshot, bound.Version, boundSnapshot)
 }
 
 func (s *Service) Append(ctx context.Context, id string, expected int64, text string) (session.Session, error) {

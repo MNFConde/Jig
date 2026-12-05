@@ -84,7 +84,7 @@ func Resolve(explicit map[string]string, lookup func(string) (string, bool), def
 	for _, name := range []string{"model-base-url", "server"} {
 		if v := values[name].Value; v != "" {
 			u, err := url.Parse(v)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || (name == "model-base-url" && (u.ForceQuery || u.RawQuery != "" || u.Fragment != "")) {
 				return invalid(name, "must be an HTTP(S) URL without credentials")
 			}
 		}

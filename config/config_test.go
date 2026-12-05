@@ -15,7 +15,7 @@ func TestResolvePrecedenceAndValidation(t *testing.T) {
 	if c.Values["model"] != (Value{"explicit", "argument"}) || c.Values["db"].Source != "JIG_DB" || c.Values["model-timeout-ms"].Value != "30000" {
 		t.Fatalf("values: %+v", c.Values)
 	}
-	for _, tc := range []struct{ name, value string }{{"db", ""}, {"model-timeout-ms", "0"}, {"model-timeout-ms", "600001"}, {"model-base-url", "https://user:password@example.com"}, {"listen", "bad"}, {"api-key-env", "MISSING"}, {"server", "file:///tmp"}} {
+	for _, tc := range []struct{ name, value string }{{"db", ""}, {"model-timeout-ms", "0"}, {"model-timeout-ms", "600001"}, {"model-base-url", "https://user:password@example.com"}, {"model-base-url", "https://example.com/v1?token=secret"}, {"model-base-url", "https://example.com/v1#secret"}, {"listen", "bad"}, {"api-key-env", "MISSING"}, {"server", "file:///tmp"}} {
 		t.Run(tc.name+tc.value, func(t *testing.T) {
 			_, err := Resolve(map[string]string{tc.name: tc.value}, lookup, nil, false)
 			if err == nil || strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "password") {

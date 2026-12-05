@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +54,7 @@ type response struct {
 	SummaryID       string                   `json:"summary_id,omitempty"`
 	Sources         *[]session.MessageSource `json:"sources,omitempty"`
 	Failure         *session.Failure         `json:"failure,omitempty"`
+	Definition      json.RawMessage          `json:"definition,omitempty"`
 	Error           *responseError           `json:"error,omitempty"`
 }
 
@@ -454,6 +456,14 @@ func (o *options) open(ctx context.Context) (*core.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database %q: %w; choose a writable path with --db or JIG_DB", path, err)
 	}
+	if model := o.resolved.Values["model"].Value; model != "" {
+		timeout, err := strconv.Atoi(o.resolved.Values["model-timeout-ms"].Value)
+		if err != nil {
+			svc.Close()
+			return nil, err
+		}
+		svc.SetDefaultModel(&core.DefaultModelConfig{Model: model, BaseURL: o.resolved.Values["model-base-url"].Value, APIKeyEnv: o.resolved.Values["api-key-env"].Value, TimeoutMS: timeout})
+	}
 	return svc, nil
 }
 
@@ -550,6 +560,31 @@ func workflowCommands(open openService, wrap bindAction) *cobra.Command {
 			}
 			result, err := publish(ctx, payload)
 			return response{WorkflowVersion: result.Version, Status: result.Status}, err
+		})
+		group.AddCommand(cmd)
+	}
+	for _, name := range []string{"default", "active", "restore-default"} {
+		cmd := &cobra.Command{Use: name, Args: cobra.NoArgs}
+		wrap(cmd, func(ctx context.Context, _ []string) (response, error) {
+			if name == "default" {
+				result, err := core.ValidateWorkflow(ctx, core.DefaultWorkflow())
+				return response{Status: "ok", WorkflowVersion: result.Version, Definition: core.DefaultWorkflow()}, err
+			}
+			service, err := open(ctx)
+			if err != nil {
+				return response{}, err
+			}
+			defer service.Close()
+			if name == "restore-default" {
+				result, err := service.RestoreDefaultWorkflow(ctx)
+				return response{Status: result.Status, WorkflowVersion: result.Version}, err
+			}
+			definition, err := service.ActiveWorkflow(ctx)
+			if err != nil {
+				return response{}, err
+			}
+			raw, err := json.Marshal(definition)
+			return response{Status: "ok", WorkflowVersion: definition.Version, Definition: raw}, err
 		})
 		group.AddCommand(cmd)
 	}

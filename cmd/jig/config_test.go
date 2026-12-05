@@ -16,7 +16,7 @@ func TestConfigCommandAndInvalidConfigurationDoNotCreateDatabase(t *testing.T) {
 	db := filepath.Join(root, "db.sqlite")
 	t.Setenv("JIG_DB", db)
 	t.Setenv("JIG_MODEL", "env-model")
-	t.Setenv("JIG_MODEL_BASE_URL", "https://example.org/v1?token=private-query")
+	t.Setenv("JIG_MODEL_BASE_URL", "https://example.org/v1")
 	t.Setenv("JIG_API_KEY_ENV", "JIG_TEST_KEY")
 	t.Setenv("JIG_TEST_KEY", "private-key")
 	var out, errout bytes.Buffer
@@ -40,5 +40,34 @@ func TestConfigCommandAndInvalidConfigurationDoNotCreateDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(db); !os.IsNotExist(err) {
 		t.Fatalf("database created: %v", err)
+	}
+}
+
+func TestDefaultWorkflowCLI(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "state.db")
+	var out, stderr bytes.Buffer
+	invoke := func(args ...string) response {
+		t.Helper()
+		out.Reset()
+		stderr.Reset()
+		arguments := append([]string{"--db", db}, args...)
+		if code := run(t.Context(), arguments, &out, &stderr); code != 0 {
+			t.Fatalf("%v: code=%d stderr=%s", args, code, stderr.String())
+		}
+		var result response
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	def := invoke("workflow", "default")
+	if def.WorkflowVersion == "" || len(def.Definition) == 0 {
+		t.Fatalf("default: %+v", def)
+	}
+	created := invoke("session", "create", "--workdir", t.TempDir())
+	active := invoke("workflow", "active")
+	restored := invoke("workflow", "restore-default")
+	if created.WorkflowVersion != def.WorkflowVersion || active.WorkflowVersion != def.WorkflowVersion || restored.WorkflowVersion != def.WorkflowVersion {
+		t.Fatalf("default=%+v created=%+v active=%+v restored=%+v", def, created, active, restored)
 	}
 }

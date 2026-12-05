@@ -224,9 +224,32 @@ func (s *Store) ReadSnapshot(ctx context.Context, version string) ([]byte, error
 	return bytes.Clone(definition), nil
 }
 
+// ActiveSnapshot reads the active published definition.
+func (s *Store) ActiveSnapshot(ctx context.Context) ([]byte, error) {
+	var definition []byte
+	err := s.db.QueryRowContext(ctx, `SELECT definition FROM workflow_snapshots JOIN store_state ON workflow_snapshots.version = store_state.active_version WHERE singleton = 1`).Scan(&definition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("no active workflow: %w", ErrNotFound)
+	}
+	if err != nil {
+		return nil, databaseError("read active workflow", err)
+	}
+	return bytes.Clone(definition), nil
+}
+
+// CreateWithDefault initializes an absent active workflow and binds a model-specific
+// snapshot only when the active version is the built-in version, in one transaction.
+func (s *Store) CreateWithDefault(ctx context.Context, workDir, defaultVersion string, definition []byte, boundVersion string, bound []byte) (Session, error) {
+	return s.create(ctx, workDir, defaultVersion, definition, boundVersion, bound)
+}
+
 // Create atomically binds a new session to the currently active workflow and
 // creates its explicit revision-zero checkpoint with no Eino graph bytes.
 func (s *Store) Create(ctx context.Context, workDir string) (Session, error) {
+	return s.create(ctx, workDir, "", nil, "", nil)
+}
+
+func (s *Store) create(ctx context.Context, workDir, defaultVersion string, definition []byte, boundVersion string, bound []byte) (Session, error) {
 	if err := checkContext(ctx); err != nil {
 		return Session{}, err
 	}
@@ -242,8 +265,23 @@ func (s *Store) Create(ctx context.Context, workDir string) (Session, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT active_version FROM store_state WHERE singleton = 1`).Scan(&active); err != nil {
 		return Session{}, databaseError("read active workflow version", err)
 	}
+	if (!active.Valid || active.String == "") && defaultVersion != "" {
+		if err := insertSnapshotTx(ctx, tx, defaultVersion, definition); err != nil {
+			return Session{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE store_state SET active_version = ? WHERE singleton = 1`, defaultVersion); err != nil {
+			return Session{}, databaseError("initialize workflow", err)
+		}
+		active.String, active.Valid = defaultVersion, true
+	}
 	if !active.Valid || active.String == "" {
 		return Session{}, fmt.Errorf("no workflow version is active: %w", ErrInvalid)
+	}
+	if active.String == defaultVersion && boundVersion != defaultVersion {
+		if err := insertSnapshotTx(ctx, tx, boundVersion, bound); err != nil {
+			return Session{}, err
+		}
+		active.String = boundVersion
 	}
 	id, err := randomID()
 	if err != nil {
@@ -283,6 +321,20 @@ func (s *Store) Create(ctx context.Context, workDir string) (Session, error) {
 		return Session{}, databaseError("commit session creation", err)
 	}
 	return created, nil
+}
+
+func insertSnapshotTx(ctx context.Context, tx *sql.Tx, version string, definition []byte) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workflow_snapshots(version, definition) VALUES(?, ?) ON CONFLICT(version) DO NOTHING`, version, definition); err != nil {
+		return databaseError("store workflow snapshot", err)
+	}
+	var stored []byte
+	if err := tx.QueryRowContext(ctx, `SELECT definition FROM workflow_snapshots WHERE version = ?`, version).Scan(&stored); err != nil {
+		return databaseError("read workflow snapshot", err)
+	}
+	if !bytes.Equal(stored, definition) {
+		return fmt.Errorf("workflow version %q already has a different definition: %w", version, ErrConflict)
+	}
+	return nil
 }
 
 // Status returns the latest public metadata for a session.
