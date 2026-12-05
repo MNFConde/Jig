@@ -302,15 +302,19 @@ def main():
         env = os.environ.copy()
         env.update(HOME=str(home), USERPROFILE=str(home), XDG_DATA_HOME=str(xdg))
         env.pop("APPDATA", None)
+        env.pop("JIG_DB", None)
         run(binary, ["workflow", "publish", config], env=env)
-        if not (xdg / "jig" / "state.db").is_file():
-            raise RuntimeError("default database was not created under XDG_DATA_HOME/jig/state.db")
+        default_db = binary.parent / "state.db"
+        if not default_db.is_file():
+            raise RuntimeError("default database was not created next to the executable")
+        if (xdg / "jig" / "state.db").exists():
+            raise RuntimeError("unexpected database under legacy XDG location")
         isolated = root / "override.db"
         run(binary, ["workflow", "publish", config], db=isolated, env=env)
         run(binary, ["session", "create", "--workdir", work], db=isolated, env=env)
         if not isolated.is_file():
             raise RuntimeError("--db override did not create its database")
-        if isolated.resolve() == (xdg / "jig" / "state.db").resolve():
+        if isolated.resolve() == default_db.resolve():
             raise RuntimeError("--db override aliases the default database")
 
         unset = dict(env)
@@ -319,9 +323,9 @@ def main():
         fallback.mkdir()
         unset.update(HOME=str(fallback), USERPROFILE=str(fallback))
         run(binary, ["workflow", "publish", config], env=unset)
-        if not (fallback / ".local" / "share" / "jig" / "state.db").is_file():
-            raise RuntimeError("fallback default database was not created under ~/.local/share/jig/state.db")
-        print("PASS XDG default, home fallback and --db override isolation")
+        if not default_db.is_file() or (fallback / ".local" / "share" / "jig" / "state.db").exists():
+            raise RuntimeError("default database changed with home directory")
+        print("PASS executable-relative default and --db override isolation")
 
         if args.previous_binary:
             previous = args.previous_binary.resolve()
