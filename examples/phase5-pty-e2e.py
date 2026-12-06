@@ -590,7 +590,7 @@ def local_tui_acceptance(binary, db, workflow_path, model_url, root):
         terminal.drain("流程（只读）", 5, "read-only graph")
         terminal.drain("plan(plan)", 5, "workflow topology")
         terminal.resize(12, 50)
-        terminal.drain(f"会话 {first['session_id']}  ·", 5, "terminal resize redraw")
+        terminal.drain(f"会话 {first['session_id']} ·", 5, "terminal resize redraw")
         terminal.drain("已截断", 5, "resized compact workflow graph")
         if terminal.screen.rows != 12 or terminal.screen.columns != 50:
             raise RuntimeError("PTY resize was not applied to the terminal screen")
