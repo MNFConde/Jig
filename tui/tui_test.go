@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,6 +29,19 @@ type testBackend struct {
 	readCursor       int64
 	readCalls        int
 	readErr          error
+}
+
+type failingRuntimeSettingsBackend struct {
+	LocalBackend
+	failNextRead bool
+}
+
+func (b *failingRuntimeSettingsBackend) RuntimeSettings(ctx context.Context) (RuntimeSettings, error) {
+	if b.failNextRead {
+		b.failNextRead = false
+		return RuntimeSettings{}, fmt.Errorf("temporary settings read failure")
+	}
+	return b.LocalBackend.RuntimeSettings(ctx)
 }
 
 func (b *testBackend) Create(context.Context, string) (session.Session, error) {
@@ -136,6 +150,207 @@ func TestSessionShowsBoundModelAndDirectory(t *testing.T) {
 	view = m.View()
 	if !strings.Contains(view, "未知（服务端未提供）") || !strings.Contains(view, "OpenAI 兼容模型 · example") || strings.Contains(view, "离线演示") {
 		t.Fatalf("incorrect remote or model status: %s", view)
+	}
+}
+
+func TestSessionModelInfoReportsSnapshotAndUnknownUsageHonestly(t *testing.T) {
+	m := model{
+		state: session.Session{ID: "s", Status: "paused", WorkflowVersion: "workflow-v1"},
+		definition: workflow.Definition{Model: &workflow.ModelConfig{
+			Model: "bound-model", BaseURL: "http://127.0.0.1:1234/v1", APIKeyEnv: "JIG_MODEL_KEY", TimeoutMS: 45000,
+		}},
+		events: []session.Event{{Type: "plan"}, {Type: "split"}, {Type: "phase"}, {Type: "phase"}},
+		input:  textinputModelForTest(), width: 100, height: 30,
+	}
+	lines := strings.Join(m.sessionModelInfo(), "\n")
+	for _, want := range []string{"bound-model", "JIG_MODEL_KEY", "plan 1 · split 1 · phase 2", "底层模型请求数/延迟：未单独采集", "token 输入/输出：未知"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("session model info missing %q: %s", want, lines)
+		}
+	}
+	if strings.Contains(lines, "0 tokens") || strings.Contains(lines, "private-key") {
+		t.Fatalf("session model info invented usage or exposed a credential: %s", lines)
+	}
+}
+
+func TestSettingsPageSeparatesRemoteScopeAndKeepsSafeSources(t *testing.T) {
+	local := model{
+		page: pageSettings, width: 100, height: 30,
+		runtimeSettingsLoaded: true,
+		runtimeSettings: RuntimeSettings{Scope: "本地进程", Supported: true, Values: map[string]RuntimeValue{
+			"db":               {Value: "/tmp/jig/state.db", Source: "default"},
+			"model":            {Value: "local-model", Source: "JIG_MODEL"},
+			"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "argument"},
+			"model-timeout-ms": {Value: "30000", Source: "default"},
+			"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
+		}},
+	}
+	local.syncViewport()
+	localView := strings.Join(append(local.settingsPageContent(), local.settingsLogLines()...), "\n")
+	for _, want := range []string{"本地进程", "local-model", "来源：JIG_MODEL", "/tmp/jig/state.db", "JIG_MODEL_KEY", "/settings model JSON_OBJECT"} {
+		if !strings.Contains(localView, want) {
+			t.Errorf("local settings missing %q: %s", want, localView)
+		}
+	}
+	if strings.Contains(localView, "private-key") {
+		t.Fatal("local settings displayed a credential value")
+	}
+
+	remote := model{
+		page: pageSettings, width: 100, height: 30,
+		runtimeSettingsLoaded: true,
+		runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", Supported: true, ReadOnly: true,
+			ClientValues: map[string]RuntimeValue{"server": {Value: "http://127.0.0.1:8080", Source: "argument"}, "workdir": {Value: "client/request", Source: "argument"}},
+			Values:       map[string]RuntimeValue{"workdir": {Value: "/srv/work", Source: "JIG_WORKDIR"}, "model": {Value: "server-model", Source: "JIG_MODEL"}},
+		},
+	}
+	remote.syncViewport()
+	remoteView := strings.Join(append(remote.settingsPageContent(), remote.settingsLogLines()...), "\n")
+	for _, want := range []string{"客户端服务地址", "client/request", "/srv/work", "server-model", "只读", "服务端需通过自身 CLI"} {
+		if !strings.Contains(remoteView, want) {
+			t.Errorf("remote settings missing %q: %s", want, remoteView)
+		}
+	}
+	if strings.Contains(remoteView, "/tmp/jig/state.db") || strings.Contains(remoteView, "JIG_MODEL_KEY") {
+		t.Fatalf("remote settings mixed client DB or local credentials into the server scope: %s", remoteView)
+	}
+
+	oldServer := model{runtimeSettingsLoaded: true, runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", ReadOnly: true, Supported: false}}
+	lines := strings.Join(oldServer.settingsLogLines(), "\n")
+	if strings.Contains(lines, "模型：未配置") || !strings.Contains(lines, "不支持/未知") {
+		t.Fatalf("old server config was treated as empty local config: %s", lines)
+	}
+}
+
+func TestParseRuntimeModelUsesSafeCurrentReferencesAndRejectsUnknownFields(t *testing.T) {
+	current := RuntimeSettings{Values: map[string]RuntimeValue{
+		"api-key-env":      {Value: "JIG_EXISTING_KEY", Source: "JIG_API_KEY_ENV"},
+		"model-timeout-ms": {Value: "45000", Source: "JIG_MODEL_TIMEOUT_MS"},
+	}}
+	modelConfig, err := parseRuntimeModel(`{"model":" next ","base_url":" http://127.0.0.1:1234/v1 "}`, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if modelConfig.Model != "next" || modelConfig.BaseURL != "http://127.0.0.1:1234/v1" || modelConfig.APIKeyEnv != "JIG_EXISTING_KEY" || modelConfig.TimeoutMS != 45000 {
+		t.Fatalf("model config=%+v", modelConfig)
+	}
+	if _, err := parseRuntimeModel(`{"model":"next","base_url":"http://127.0.0.1/v1","api_key":"secret"}`, current); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("unknown credential field error=%v", err)
+	}
+}
+
+func TestSettingsUpdateFailureKeepsCurrentValuesAndCanRefresh(t *testing.T) {
+	ctx := context.Background()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	service.SetDefaultModel(&workflow.ModelConfig{Model: "old-model", BaseURL: "http://127.0.0.1:1234/v1", TimeoutMS: 30000})
+	backend := NewLocalBackend(service, RuntimeSettings{Values: map[string]RuntimeValue{
+		"model":            {Value: "old-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "JIG_MODEL_BASE_URL"},
+		"model-timeout-ms": {Value: "30000", Source: "default"},
+	}}, validateTestRuntimeModel)
+	m := model{
+		ctx: ctx, backend: backend, page: pageSettings, runtimeSettingsLoaded: true,
+		runtimeSettings: RuntimeSettings{Values: map[string]RuntimeValue{
+			"model": {Value: "old-model", Source: "JIG_MODEL"},
+		}},
+	}
+	cmd := m.submit(`/settings model {"model":"bad-model","base_url":"file:///invalid"}`)
+	if cmd == nil {
+		t.Fatal("invalid model update returned no operation")
+	}
+	updated, _ := m.Update(cmd())
+	m = *(updated.(*model))
+	if m.runtimeSettings.Values["model"].Value != "old-model" || m.runtimeSettingsError == "" {
+		t.Fatalf("failed settings update changed values or hid its error: %+v error=%q", m.runtimeSettings, m.runtimeSettingsError)
+	}
+	refresh := m.submit("/settings refresh")
+	if refresh == nil {
+		t.Fatal("settings refresh returned no operation")
+	}
+	refreshed, _ := m.Update(refresh())
+	m = *(refreshed.(*model))
+	if !m.runtimeSettingsLoaded || m.runtimeSettings.Values["model"].Value != "old-model" || m.runtimeSettingsError != "" {
+		t.Fatalf("settings refresh did not restore the current view: %+v error=%q", m.runtimeSettings, m.runtimeSettingsError)
+	}
+}
+
+func TestSettingsUpdateReadsCurrentValuesBeforeApplying(t *testing.T) {
+	ctx := context.Background()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	service.SetDefaultModel(&workflow.ModelConfig{
+		Model: "old-model", BaseURL: "http://127.0.0.1:1234/v1", APIKeyEnv: "JIG_EXISTING_KEY", TimeoutMS: 45000,
+	})
+	backend := NewLocalBackend(service, RuntimeSettings{Values: map[string]RuntimeValue{
+		"model":            {Value: "old-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "JIG_MODEL_BASE_URL"},
+		"api-key-env":      {Value: "JIG_EXISTING_KEY", Source: "JIG_API_KEY_ENV"},
+		"model-timeout-ms": {Value: "45000", Source: "JIG_MODEL_TIMEOUT_MS"},
+	}}, validateTestRuntimeModel)
+	m := model{ctx: ctx, backend: backend, page: pageSettings}
+	cmd := m.submit(`/settings model {"model":"next-model","base_url":"http://127.0.0.1:1234/v1"}`)
+	if cmd == nil || !m.runtimeSettingsLoading || m.runtimeSettingsLoaded || m.runtimeModelPendingInput == "" {
+		t.Fatalf("model update did not read current settings first: cmd=%v state=%+v", cmd != nil, m)
+	}
+	refreshed, update := m.Update(cmd())
+	m = *(refreshed.(*model))
+	if update == nil || !m.runtimeSettingsLoaded || m.runtimeModelPendingInput != "" {
+		t.Fatalf("current settings were not loaded before update: update=%v state=%+v", update != nil, m)
+	}
+	finished, _ := m.Update(update())
+	m = *(finished.(*model))
+	settings, err := backend.RuntimeSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Values["model"].Value != "next-model" || settings.Values["api-key-env"].Value != "JIG_EXISTING_KEY" || settings.Values["model-timeout-ms"].Value != "45000" {
+		t.Fatalf("model update did not preserve optional current values: %+v", settings.Values)
+	}
+}
+
+func TestSettingsUpdateReadFailureDoesNotApplyAndCanRecover(t *testing.T) {
+	ctx := context.Background()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	service.SetDefaultModel(&workflow.ModelConfig{Model: "old-model", BaseURL: "http://127.0.0.1:1234/v1", TimeoutMS: 30000})
+	local := NewLocalBackend(service, RuntimeSettings{Values: map[string]RuntimeValue{
+		"model":            {Value: "old-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "JIG_MODEL_BASE_URL"},
+		"model-timeout-ms": {Value: "30000", Source: "default"},
+	}}, validateTestRuntimeModel)
+	backend := &failingRuntimeSettingsBackend{LocalBackend: local, failNextRead: true}
+	m := model{ctx: ctx, backend: backend, page: pageSettings}
+	cmd := m.submit(`/settings model {"model":"next-model","base_url":"http://127.0.0.1:1234/v1"}`)
+	if cmd == nil {
+		t.Fatal("settings update did not request current values")
+	}
+	failed, _ := m.Update(cmd())
+	m = *(failed.(*model))
+	current, err := local.RuntimeSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Values["model"].Value != "old-model" || m.runtimeModelPendingInput != "" || !strings.Contains(m.status, "未修改") {
+		t.Fatalf("read failure changed settings or left an unhandled update: model=%q pending=%q status=%q", current.Values["model"].Value, m.runtimeModelPendingInput, m.status)
+	}
+	refresh := m.submit("/settings refresh")
+	if refresh == nil {
+		t.Fatal("refresh after read failure returned no command")
+	}
+	refreshed, _ := m.Update(refresh())
+	m = *(refreshed.(*model))
+	if !m.runtimeSettingsLoaded || m.runtimeSettingsError != "" {
+		t.Fatalf("settings read did not recover: loaded=%t err=%q", m.runtimeSettingsLoaded, m.runtimeSettingsError)
 	}
 }
 

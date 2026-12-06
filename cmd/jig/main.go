@@ -125,9 +125,15 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		configCmd.Flags().String(name, "", "runtime "+name)
 	}
 	root.AddCommand(configCmd)
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func() (string, error) {
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }, func() web.RuntimeConfig { return serverRuntimeConfig(opts.resolved) }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func() (string, error) {
 		return databasePath(opts.database, opts.databaseSet)
 	}, func(ctx context.Context, backend jigtui.Backend, dir, id string, editorOptions jigtui.RunOptions) error {
+		if local, ok := backend.(jigtui.LocalBackend); ok {
+			backend = jigtui.NewLocalBackend(local.Service, localTUISettings(opts.resolved), validateRuntimeModelSetting)
+		}
+		if remote, ok := backend.(*jigtui.HTTPBackend); ok {
+			remote.ClientValues = remoteClientSettings(opts.resolved, dir)
+		}
 		if local, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
 			backend = requireModelSelection{LocalBackend: local}
 		}
@@ -136,7 +142,9 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			if err != nil {
 				return err
 			}
-			local.Service.SetDefaultModel(model)
+			if err := local.SetRuntimeModel(ctx, model); err != nil {
+				return err
+			}
 			if model == nil {
 				backend = offlineSelected{LocalBackend: local}
 			}
@@ -291,6 +299,23 @@ func validateSetupModel(fields map[string]string) (*core.DefaultModelConfig, err
 	return &core.DefaultModelConfig{Model: cfg.Values["model"].Value, BaseURL: cfg.Values["model-base-url"].Value, APIKeyEnv: keyEnv, TimeoutMS: timeout}, nil
 }
 
+func validateRuntimeModelSetting(model *core.DefaultModelConfig) (*core.DefaultModelConfig, error) {
+	if model == nil {
+		return nil, nil
+	}
+	fields := map[string]string{
+		"model": model.Model, "model-base-url": model.BaseURL, "api-key-env": model.APIKeyEnv,
+	}
+	if model.TimeoutMS > 0 {
+		fields["model-timeout-ms"] = strconv.Itoa(model.TimeoutMS)
+	}
+	validated, err := validateSetupModel(fields)
+	if err != nil {
+		return nil, fmt.Errorf("运行模型设置无效：%w", err)
+	}
+	return validated, nil
+}
+
 type requireModelSelection struct{ jigtui.LocalBackend }
 
 type offlineSelected struct{ jigtui.LocalBackend }
@@ -301,7 +326,7 @@ func (b requireModelSelection) Create(context.Context, string) (session.Session,
 	return session.Session{}, errors.New("创建新会话前请重新运行 jig tui 并选择模型或离线演示")
 }
 
-func serveCommand(open openService, wrap bindAction, workDir func() string) *cobra.Command {
+func serveCommand(open openService, wrap bindAction, workDir func() string, runtimeConfig func() web.RuntimeConfig) *cobra.Command {
 	var address, directory string
 	cmd := &cobra.Command{Use: "serve", Short: "Run the HTTP API server", Args: cobra.NoArgs}
 	cmd.Flags().StringVar(&address, "listen", "127.0.0.1:8080", "HTTP listen address")
@@ -315,7 +340,7 @@ func serveCommand(open openService, wrap bindAction, workDir func() string) *cob
 			return response{}, err
 		}
 		defer svc.Close()
-		server := &http.Server{Addr: address, Handler: web.NewWithWorkDir(svc, workDir()), ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Addr: address, Handler: web.NewWithRuntimeConfig(svc, workDir(), runtimeConfig()), ReadHeaderTimeout: 5 * time.Second}
 		closed := make(chan struct{})
 		go func() {
 			select {
@@ -579,6 +604,15 @@ func (o *options) open(ctx context.Context) (*core.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database %q: %w; choose a writable path with --db or JIG_DB", path, err)
 	}
+	if o.resolved.Values == nil {
+		o.resolved.Values = make(map[string]config.Value)
+	}
+	database := o.resolved.Values["db"]
+	if database.Value != "" && filepath.Clean(database.Value) != filepath.Clean(path) && database.Source == "default" {
+		database.Source = "legacy database selection"
+	}
+	database.Value = path
+	o.resolved.Values["db"] = database
 	if model := o.resolved.Values["model"].Value; model != "" {
 		timeout, err := strconv.Atoi(o.resolved.Values["model-timeout-ms"].Value)
 		if err != nil {
@@ -588,6 +622,40 @@ func (o *options) open(ctx context.Context) (*core.Service, error) {
 		svc.SetDefaultModel(&core.DefaultModelConfig{Model: model, BaseURL: o.resolved.Values["model-base-url"].Value, APIKeyEnv: o.resolved.Values["api-key-env"].Value, TimeoutMS: timeout})
 	}
 	return svc, nil
+}
+
+func serverRuntimeConfig(resolved config.Config) web.RuntimeConfig {
+	redacted := resolved.Redacted()
+	values := make(map[string]web.RuntimeSettingValue)
+	for _, name := range []string{"workdir", "model", "model-base-url", "model-timeout-ms", "api-key-env", "listen"} {
+		value := redacted.Values[name]
+		values[name] = web.RuntimeSettingValue{Value: value.Value, Source: value.Source}
+	}
+	return web.RuntimeConfig{Values: values}
+}
+
+func localTUISettings(resolved config.Config) jigtui.RuntimeSettings {
+	redacted := resolved.Redacted()
+	values := make(map[string]jigtui.RuntimeValue)
+	for _, name := range []string{"db", "workdir", "model", "model-base-url", "model-timeout-ms", "api-key-env", "listen"} {
+		value := redacted.Values[name]
+		values[name] = jigtui.RuntimeValue{Value: value.Value, Source: value.Source}
+	}
+	return jigtui.RuntimeSettings{Scope: "本地进程", Values: values, Supported: true}
+}
+
+func remoteClientSettings(resolved config.Config, workDir string) map[string]jigtui.RuntimeValue {
+	server := resolved.Values["server"]
+	requestedWorkDir := resolved.Values["workdir"]
+	if workDir == "" {
+		requestedWorkDir = config.Value{Value: "", Source: "未发送（使用服务端默认）"}
+	} else {
+		requestedWorkDir.Value = workDir
+	}
+	return map[string]jigtui.RuntimeValue{
+		"server":  {Value: server.Value, Source: server.Source},
+		"workdir": {Value: requestedWorkDir.Value, Source: requestedWorkDir.Source},
+	}
 }
 
 func databasePath(explicit string, set bool) (string, error) {

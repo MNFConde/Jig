@@ -54,3 +54,13 @@ Linux x86_64、Go `1.27.4 linux/amd64`：`go test ./tui ./web ./core ./workflow 
 `jig tui --editor-url URL` 仅接受 loopback URL（SSH 转发使用客户端 loopback 地址）；TUI 要求用户确认它对应同一服务和数据库，浏览器返回后运行 `/workflow editor returned` 刷新活跃定义。远程 TUI 不启动客户端本地编辑服务；Windows/macOS、远程以及无浏览器环境明确使用终端 JSON 路径。`/workflow set model.FIELD JSON_VALUE` 可编辑模型名、地址、超时和凭据环境变量名；`/workflow set nodes.NODE_ID.prompt JSON_STRING` 可编辑节点提示词。更新只改目标字段并保留其他原始 JSON（含未知字段），无效值不改变草稿。`/workflow save PATH` 用独占创建方式保存新文件，拒绝覆盖；未保存修改在退出时先提示，且可由用户显式丢弃或再次确认退出。
 
 Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd64`：`go test ./tui ./cmd/jig ./web`、README 对应 `make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。`GOOS=windows GOARCH=amd64 go build -o /tmp/jig-phase9e-windows.exe ./cmd/jig` 与 `GOOS=darwin GOARCH=arm64 go build -o /tmp/jig-phase9e-darwin ./cmd/jig` 交叉构建通过。新增行为覆盖未知字段保留、目标值错误、草稿保存与不覆盖、退出确认、浏览器失败时手动地址、编辑页退出后的 active 刷新、当前会话版本绑定、远程 URL 同库确认/返回刷新、loopback URL 校验、编辑器实际 ready-URL 监听以及 Agent 服务与编辑服务的独立关闭。`make check-coverage` 当前中期为 **74.7%**；阶段 9 终点目标仍为至少 **77.1%**，交由 9-G 验收，不将该中间值视为阶段结束。
+
+## 9-F 模型与运行配置及会话模型信息
+
+2026-12-06 完成执行清单 9.8–9.9。设置页显示本地进程当前生效的模型、服务地址、超时、凭据环境变量名和运行目录，并标注命令行参数、环境变量、默认值或本次 TUI 调整等来源。`/settings refresh` 重新读取可用设置；`/settings model JSON_OBJECT` 调整本地默认模型，`/settings model off` 清除本进程的默认模型。输入先校验，失败时保留现有值并显示诊断；可修正后再次提交或刷新。凭据只显示环境变量名，不读取或回显变量值。
+
+模型调整通过 `core.Service` 原子更新本地默认配置，只影响本进程后续创建的默认工作流会话；每个会话绑定完整模型快照，修改设置不会改变已有会话，恢复已有会话仍使用其绑定快照。远程设置明确分开客户端配置与服务端安全投影：客户端显示服务地址和请求工作目录，服务端只读接口仅返回白名单内的模型、地址、超时、凭据变量名、监听地址及来源，不提供数据库路径或凭据值。旧服务返回 404 时标记远程设置读取不受支持，不以客户端配置伪装成服务端值，也不开放远程修改。
+
+会话信息显示状态、绑定快照中的模型名和服务地址、超时与凭据环境变量名。当前可据已提交的 `plan`、`split`、`phase` 事件显示执行阶段计数；底层模型实际请求次数和延迟尚未采集，界面标明不可用。没有可靠来源的输入/输出 token 用量明确显示“未知”，不显示零或估算值。
+
+Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd64`：`go test ./tui ./web ./core ./cmd/jig`、`go test ./tests -run TestProductionPackageDependencies -count=1`、`go test -race ./core ./tui` 和 README 对应 `make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。覆盖本地配置来源和白名单、远程只读与旧服务不支持、配置校验失败保留和刷新恢复、环境变量凭据值不泄露、新旧会话快照隔离、并发创建时快照完整、会话模型/计数与 token 未知展示。`make check-coverage` 通过，整体覆盖率为 **75.1%**；相对 9-E 记录的 74.7% 中期值提升 0.4 个百分点。阶段 9 目标仍为至少 **77.1%**，留待 9-G 完成完整验收。

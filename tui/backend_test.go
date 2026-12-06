@@ -3,16 +3,33 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"jig/core"
 	"jig/session"
+	"jig/workflow"
 )
+
+func validateTestRuntimeModel(model *workflow.ModelConfig) (*workflow.ModelConfig, error) {
+	if model == nil {
+		return nil, nil
+	}
+	u, err := url.Parse(model.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || model.Model == "" || model.TimeoutMS < 0 || model.TimeoutMS > workflow.MaximumTimeoutMS {
+		return nil, errors.New("invalid test model settings")
+	}
+	copy := *model
+	return &copy, nil
+}
 
 func TestNewHTTPBackendValidatesAndNormalizesBaseURL(t *testing.T) {
 	for _, input := range []string{
@@ -86,6 +103,132 @@ func TestHTTPBackendWorkflowManagementUsesDefinitionPayload(t *testing.T) {
 	}
 	if _, err := backend.PublishWorkflow(ctx, []byte(definition)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHTTPBackendRuntimeSettingsKeepsServerAndClientScopesSeparate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/runtime/config" || r.ContentLength != 0 {
+			t.Errorf("request method/path/content length = %s %q %d", r.Method, r.URL.Path, r.ContentLength)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"values":{"workdir":{"value":"/srv/work","source":"JIG_WORKDIR"},"model":{"value":"remote-model","source":"JIG_MODEL"},"api-key-env":{"value":"JIG_MODEL_KEY","source":"JIG_API_KEY_ENV"}}}`)
+	}))
+	defer server.Close()
+	backend, err := NewHTTPBackend(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.ClientValues = map[string]RuntimeValue{
+		"server":  {Value: server.URL, Source: "argument"},
+		"workdir": {Value: "relative/client/path", Source: "argument"},
+	}
+	settings, err := backend.RuntimeSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.Supported || !settings.ReadOnly || settings.Scope != "服务端（只读）" || settings.Values["model"].Value != "remote-model" {
+		t.Fatalf("server settings=%+v", settings)
+	}
+	if settings.ClientValues["workdir"].Value != "relative/client/path" || settings.Values["workdir"].Value != "/srv/work" {
+		t.Fatalf("client and server directories were conflated: %+v", settings)
+	}
+
+	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"Not Found"}}`)
+	}))
+	defer oldServer.Close()
+	oldBackend, err := NewHTTPBackend(oldServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBackend.ClientValues = backend.ClientValues
+	settings, err = oldBackend.RuntimeSettings(context.Background())
+	if err != nil || settings.Supported || !settings.ReadOnly || len(settings.Values) != 0 {
+		t.Fatalf("old server settings=%+v err=%v", settings, err)
+	}
+	if settings.ClientValues["server"].Value != server.URL {
+		t.Fatalf("client settings lost when server config unsupported: %+v", settings.ClientValues)
+	}
+}
+
+func TestHTTPBackendRuntimeSettingsReportsServerFailuresForRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"code":"service_unavailable","message":"configuration store unavailable"}}`)
+	}))
+	defer server.Close()
+	backend, err := NewHTTPBackend(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings, err := backend.RuntimeSettings(context.Background()); err == nil || settings.Supported {
+		t.Fatalf("temporary server failure was hidden as unsupported: settings=%+v err=%v", settings, err)
+	}
+}
+
+func TestLocalRuntimeModelChangeIsValidatedAndOnlyBindsNewSessions(t *testing.T) {
+	ctx := context.Background()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	service.SetDefaultModel(&workflow.ModelConfig{Model: "old-model", BaseURL: "http://127.0.0.1:1234/v1", TimeoutMS: 10000})
+	oldSession, err := service.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := RuntimeSettings{Values: map[string]RuntimeValue{
+		"model":            {Value: "old-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "JIG_MODEL_BASE_URL"},
+		"model-timeout-ms": {Value: "10000", Source: "JIG_MODEL_TIMEOUT_MS"},
+	}}
+	backend := NewLocalBackend(service, settings, validateTestRuntimeModel)
+	t.Setenv("JIG_MODEL_KEY", "private-token")
+	if err := backend.SetRuntimeModel(ctx, &workflow.ModelConfig{
+		Model: "new-model", BaseURL: "http://127.0.0.1:1235/v1", APIKeyEnv: "JIG_MODEL_KEY", TimeoutMS: 45000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.SetRuntimeModel(ctx, &workflow.ModelConfig{Model: "invalid", BaseURL: "file:///private-token"}); err == nil {
+		t.Fatal("invalid model settings were accepted")
+	}
+	newSession, err := service.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDefinition, err := service.Workflow(ctx, oldSession.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newDefinition, err := service.Workflow(ctx, newSession.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldDefinition.Model == nil || oldDefinition.Model.Model != "old-model" || newDefinition.Model == nil || newDefinition.Model.Model != "new-model" || newDefinition.Model.TimeoutMS != 45000 {
+		t.Fatalf("old=%+v new=%+v", oldDefinition.Model, newDefinition.Model)
+	}
+	current, err := backend.RuntimeSettings(ctx)
+	if err != nil || current.Values["model"].Value != "new-model" || current.Values["model"].Source != "本次 TUI" || current.Values["api-key-env"].Value != "JIG_MODEL_KEY" {
+		t.Fatalf("runtime settings=%+v err=%v", current, err)
+	}
+	encoded, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "private-token") {
+		t.Fatalf("credential value leaked in runtime settings: %s", encoded)
+	}
+	if err := backend.SetRuntimeModel(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	current, _ = backend.RuntimeSettings(ctx)
+	if current.Values["model"].Value != "" || current.Values["model"].Source != "本次 TUI" {
+		t.Fatalf("offline model selection was not reflected: %+v", current.Values["model"])
 	}
 }
 

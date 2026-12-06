@@ -290,6 +290,54 @@ func TestActiveWorkflowReturnsCurrentDefinitionAndVersion(t *testing.T) {
 	}
 }
 
+func TestRuntimeConfigRouteReturnsOnlySafeServerSettings(t *testing.T) {
+	config := RuntimeConfig{Values: map[string]RuntimeSettingValue{
+		"workdir":          {Value: "/srv/jig/work", Source: "JIG_WORKDIR"},
+		"model":            {Value: "local-model", Source: "argument"},
+		"model-base-url":   {Value: "https://example.test/v1?token=private-query", Source: "argument"},
+		"model-timeout-ms": {Value: "30000", Source: "default"},
+		"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
+		"listen":           {Value: "127.0.0.1:8080", Source: "default"},
+		"db":               {Value: "/srv/jig/private.db", Source: "argument"},
+		"credential":       {Value: "private-key", Source: "argument"},
+	}}
+	handler := NewWithRuntimeConfig(nil, "/srv/jig/work", config)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/config", nil)
+	request.Host = "127.0.0.1"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	for _, secret := range []string{"private-key", "private-query", "private.db", "credential"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("runtime response leaked %q: %s", secret, body)
+		}
+	}
+	var got RuntimeConfig
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Values["workdir"] != (RuntimeSettingValue{Value: "/srv/jig/work", Source: "JIG_WORKDIR"}) ||
+		got.Values["model"] != (RuntimeSettingValue{Value: "local-model", Source: "argument"}) ||
+		got.Values["api-key-env"] != (RuntimeSettingValue{Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"}) ||
+		got.Values["model-base-url"] != (RuntimeSettingValue{Value: "", Source: "unknown"}) {
+		t.Fatalf("safe runtime config=%+v", got)
+	}
+	if _, exists := got.Values["db"]; exists {
+		t.Fatal("database path was returned")
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/v1/runtime/config", nil)
+	request.Host = "127.0.0.1"
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_request") {
+		t.Fatalf("POST status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T) {
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})

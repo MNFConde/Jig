@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"jig/session"
 	"jig/workflow"
@@ -20,6 +21,7 @@ type Service struct {
 	store        *session.Store
 	agent        workflow.Agent
 	outputs      *outputHub
+	defaultMu    sync.RWMutex
 	defaultModel *workflow.ModelConfig
 }
 

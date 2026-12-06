@@ -83,6 +83,13 @@ type editorURLMsg struct {
 	err        error
 }
 
+type runtimeSettingsMsg struct {
+	generation uint64
+	settings   RuntimeSettings
+	err        error
+	updated    bool
+}
+
 type page int
 
 const (
@@ -96,62 +103,69 @@ const (
 var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
 
 type model struct {
-	ctx                      context.Context
-	backend                  Backend
-	editorOptions            RunOptions
-	workDir                  string
-	initialID                string
-	state                    session.Session
-	definition               workflow.Definition
-	activeWorkflow           workflow.Definition
-	activeWorkflowLoaded     bool
-	activeWorkflowLoading    bool
-	activeWorkflowRequest    uint64
-	activeWorkflowError      string
-	workflowDraft            []byte
-	workflowDraftSource      string
-	workflowDraftVersion     string
-	workflowValidatedVersion string
-	workflowDiagnostic       string
-	workflowBusy             bool
-	workflowDraftDirty       bool
-	workflowEditorStarting   bool
-	workflowEditor           *EditorHandle
-	workflowEditorReturned   bool
-	workflowEditorConfirmURL bool
-	workflowRemoteEditorOpen bool
-	exitPending              bool
-	events                   []session.Event
-	cursor                   int64
-	input                    textinput.Model
-	viewport                 viewport.Model
-	width                    int
-	height                   int
-	log                      []string
-	partial                  strings.Builder
-	partialOp                string
-	streamLost               bool
-	activeNode               string
-	activeStep               int
-	loading                  bool
-	inFlight                 bool
-	status                   string
-	cancelWatch              func()
-	stream                   <-chan StreamItem
-	generation               uint64
-	newSession               bool
-	demoAllowed              bool
-	modelAllowed             bool
-	page                     page
-	previousPage             page
-	navFocused               bool
-	navSelection             int
-	sessions                 []session.SessionSummary
-	sessionNext              string
-	sessionPages             []string
-	sessionIndex             int
-	sessionBusy              bool
-	recovery                 []string
+	ctx                       context.Context
+	backend                   Backend
+	editorOptions             RunOptions
+	workDir                   string
+	initialID                 string
+	state                     session.Session
+	definition                workflow.Definition
+	activeWorkflow            workflow.Definition
+	activeWorkflowLoaded      bool
+	activeWorkflowLoading     bool
+	activeWorkflowRequest     uint64
+	activeWorkflowError       string
+	workflowDraft             []byte
+	workflowDraftSource       string
+	workflowDraftVersion      string
+	workflowValidatedVersion  string
+	workflowDiagnostic        string
+	workflowBusy              bool
+	workflowDraftDirty        bool
+	workflowEditorStarting    bool
+	workflowEditor            *EditorHandle
+	workflowEditorReturned    bool
+	workflowEditorConfirmURL  bool
+	workflowRemoteEditorOpen  bool
+	exitPending               bool
+	events                    []session.Event
+	cursor                    int64
+	input                     textinput.Model
+	viewport                  viewport.Model
+	width                     int
+	height                    int
+	log                       []string
+	partial                   strings.Builder
+	partialOp                 string
+	streamLost                bool
+	activeNode                string
+	activeStep                int
+	loading                   bool
+	inFlight                  bool
+	status                    string
+	cancelWatch               func()
+	stream                    <-chan StreamItem
+	generation                uint64
+	newSession                bool
+	demoAllowed               bool
+	modelAllowed              bool
+	page                      page
+	previousPage              page
+	navFocused                bool
+	navSelection              int
+	sessions                  []session.SessionSummary
+	sessionNext               string
+	sessionPages              []string
+	sessionIndex              int
+	sessionBusy               bool
+	recovery                  []string
+	runtimeSettings           RuntimeSettings
+	runtimeSettingsLoaded     bool
+	runtimeSettingsLoading    bool
+	runtimeSettingsBusy       bool
+	runtimeSettingsError      string
+	runtimeSettingsGeneration uint64
+	runtimeModelPendingInput  string
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -538,6 +552,43 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncViewport()
 		return m, nil
+	case runtimeSettingsMsg:
+		if msg.generation != m.runtimeSettingsGeneration {
+			return m, nil
+		}
+		m.runtimeSettingsLoading = false
+		m.runtimeSettingsBusy = false
+		if msg.err != nil {
+			m.runtimeSettingsError = msg.err.Error()
+			m.status = "运行配置读取/调整失败；可用 /settings refresh 重试"
+			if m.runtimeModelPendingInput != "" {
+				m.runtimeModelPendingInput = ""
+				m.status = "读取当前配置失败；未修改模型设置。请 /settings refresh 成功后重新提交"
+			}
+			m.syncViewport()
+			return m, nil
+		}
+		m.runtimeSettings = cloneRuntimeSettings(msg.settings)
+		m.runtimeSettingsLoaded = true
+		m.runtimeSettingsError = ""
+		if msg.updated {
+			m.status = "本地默认工作流模型设置已更新；仅影响后续新会话"
+		} else {
+			m.status = "运行配置已刷新"
+		}
+		if m.runtimeModelPendingInput != "" {
+			pending := m.runtimeModelPendingInput
+			m.runtimeModelPendingInput = ""
+			_, model, err := parseSettingsCommand(pending, m.runtimeSettings)
+			if err != nil {
+				m.status = err.Error()
+				m.syncViewport()
+				return m, nil
+			}
+			return m, m.updateRuntimeModel(model)
+		}
+		m.syncViewport()
+		return m, nil
 	case failureMsg:
 		if msg.generation != m.generation || msg.sessionID != m.state.ID {
 			return m, nil
@@ -694,7 +745,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				if next == pageWorkflow {
 					return m, tea.Batch(m.refreshActiveWorkflow(), m.input.Focus())
 				}
-				return m, m.input.Focus()
+				return m, tea.Batch(m.refreshRuntimeSettings(), m.input.Focus())
 			case tea.KeyRunes:
 				switch string(msg.Runes) {
 				case "1", "2", "3":
@@ -708,7 +759,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					if selection == 1 {
 						return m, tea.Batch(m.refreshActiveWorkflow(), m.input.Focus())
 					}
-					return m, m.input.Focus()
+					return m, tea.Batch(m.refreshRuntimeSettings(), m.input.Focus())
 				case "h", "H", "0":
 					m.setPage(pageHome)
 					return m, m.input.Focus()
@@ -802,7 +853,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow")) {
+	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow" && fields[0] != "/settings")) {
 		m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
 		return nil
 	}
@@ -813,7 +864,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow")) {
+	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow" && fields[0] != "/settings")) {
 		m.status = "工作流使用固定响应；输入 /demo 选择离线演示"
 		return nil
 	}
@@ -826,6 +877,10 @@ func (m *model) submit(text string) tea.Cmd {
 			id, revision := m.state.ID, m.state.Revision
 			return m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
 		case "/new":
+			if m.runtimeSettingsBusy {
+				m.status = "运行模型设置正在应用；完成后再新建会话"
+				return nil
+			}
 			m.setPage(pageSessions)
 			m.newSession = true
 			m.modelAllowed = false
@@ -984,6 +1039,28 @@ func (m *model) submit(text string) tea.Cmd {
 				m.status = "用法：/workflow [refresh|load PATH|use active|session|set PATH JSON_VALUE|save PATH|validate|publish|editor|discard]"
 				return nil
 			}
+		case "/settings":
+			m.setPage(pageSettings)
+			action, selectedModel, err := parseSettingsCommand(text, m.runtimeSettings)
+			if err != nil {
+				m.status = err.Error()
+				m.syncViewport()
+				return nil
+			}
+			if action == "refresh" {
+				return m.refreshRuntimeSettings()
+			}
+			if selectedModel != nil && !m.runtimeSettingsLoaded {
+				m.runtimeModelPendingInput = text
+				cmd := m.refreshRuntimeSettings()
+				if !m.runtimeSettingsLoading {
+					m.runtimeModelPendingInput = ""
+					return nil
+				}
+				m.status = "正在读取当前配置，读取成功后应用模型设置"
+				return cmd
+			}
+			return m.updateRuntimeModel(selectedModel)
 		case "/history":
 			if m.state.ID == "" {
 				m.status = "当前没有可刷新的会话历史"
@@ -1184,17 +1261,30 @@ func (m *model) pageContent() []string {
 				lines = append(lines, "当前会话已完成；历史记录可在下方滚动查看。")
 			}
 		}
+		if m.state.ID != "" {
+			lines = append(lines, m.sessionModelInfo()...)
+		}
 		return lines
 	case pageWorkflow:
 		return m.workflowPageContent()
 	case pageSettings:
-		return []string{"设置入口尚未开放；当前配置由启动参数或 JIG_ 环境变量提供。"}
+		return m.settingsPageContent()
 	case pageHelp:
+		if (m.width > 0 && m.width <= 56) || (m.height > 0 && m.height <= 12) {
+			return []string{
+				"Tab导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回。",
+				"会话：/new /sessions /find /switch ID /history。",
+				"工作流：/workflow · /workflow set model.FIELD JSON_VALUE。",
+				"网页：/workflow editor · /workflow save PATH · /workflow publish。",
+				"设置 /settings refresh；本地 model JSON|off；恢复 /failure /confirm /retry。",
+			}
+		}
 		return []string{
 			"Tab 导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回 · F1帮助。",
 			"会话：/new /sessions /find /switch ID /history。",
 			"工作流：/workflow；/workflow set model.FIELD JSON_VALUE 或 nodes.ID.prompt JSON_STRING。",
 			"网页：/workflow editor；保存：/workflow save PATH；外部地址需确认同一数据库，返回用 /workflow editor returned。",
+			"设置：/settings refresh；本地可用 /settings model JSON 或 /settings model off 调整后续默认会话。",
 			"失败：/failure /confirm KEY JSON /retry；/demo /model；输入任务；暂停按 Enter继续；Ctrl+C退出。",
 		}
 	default:
@@ -1396,6 +1486,9 @@ func (m *model) rebuildLog() {
 		return
 	}
 	lines := make([]string, 0, len(m.events)+len(m.log)+len(m.sessions)+1)
+	if m.page == pageSettings {
+		lines = append(lines, m.settingsLogLines()...)
+	}
 	if m.page == pageSessions {
 		switch {
 		case m.sessionBusy:

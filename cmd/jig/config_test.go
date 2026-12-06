@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"jig/config"
+	"jig/web"
 )
 
 func TestConfigCommandAndInvalidConfigurationDoNotCreateDatabase(t *testing.T) {
@@ -40,6 +41,43 @@ func TestConfigCommandAndInvalidConfigurationDoNotCreateDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(db); !os.IsNotExist(err) {
 		t.Fatalf("database created: %v", err)
+	}
+}
+
+func TestRuntimeConfigWiringKeepsServerAndClientScopesSafe(t *testing.T) {
+	resolved := config.Config{Values: map[string]config.Value{
+		"db":               {Value: "/srv/private/state.db", Source: "argument"},
+		"workdir":          {Value: "/srv/work", Source: "JIG_WORKDIR"},
+		"model":            {Value: "server-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "https://model.example/v1", Source: "argument"},
+		"model-timeout-ms": {Value: "45000", Source: "argument"},
+		"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
+		"listen":           {Value: "127.0.0.1:8080", Source: "default"},
+		"server":           {Value: "http://127.0.0.1:8080", Source: "JIG_SERVER"},
+	}}
+	server, err := json.Marshal(serverRuntimeConfig(resolved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"/srv/private/state.db", `"db"`} {
+		if strings.Contains(string(server), secret) {
+			t.Fatalf("server runtime config exposed %q: %s", secret, server)
+		}
+	}
+	var projected web.RuntimeConfig
+	if err := json.Unmarshal(server, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if projected.Values["model"].Value != "server-model" || projected.Values["model"].Source != "JIG_MODEL" || projected.Values["api-key-env"].Value != "JIG_MODEL_KEY" {
+		t.Fatalf("server projection=%+v", projected)
+	}
+	client := remoteClientSettings(resolved, "relative/client/path")
+	if client["server"].Value != "http://127.0.0.1:8080" || client["workdir"].Value != "relative/client/path" || client["workdir"].Source != "JIG_WORKDIR" {
+		t.Fatalf("remote client scope=%+v", client)
+	}
+	defaultClient := remoteClientSettings(resolved, "")
+	if defaultClient["workdir"].Value != "" || !strings.Contains(defaultClient["workdir"].Source, "服务端默认") {
+		t.Fatalf("default server workdir was presented as a client path: %+v", defaultClient)
 	}
 }
 

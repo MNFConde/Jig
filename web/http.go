@@ -23,8 +23,21 @@ import (
 const maxRequestBody = 1 << 20
 
 type API struct {
-	service *core.Service
-	workDir string
+	service       *core.Service
+	workDir       string
+	runtimeConfig RuntimeConfig
+}
+
+// RuntimeSettingValue contains a safe effective setting and its source. The
+// server never stores or returns credential values in this response.
+type RuntimeSettingValue struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// RuntimeConfig is the server-side subset safe to expose to a remote TUI.
+type RuntimeConfig struct {
+	Values map[string]RuntimeSettingValue `json:"values"`
 }
 
 func New(service *core.Service) http.Handler {
@@ -33,10 +46,19 @@ func New(service *core.Service) http.Handler {
 
 // NewWithWorkDir sets the server-side default for new sessions.
 func NewWithWorkDir(service *core.Service, workDir string) http.Handler {
-	a := &API{service: service, workDir: workDir}
+	return NewWithRuntimeConfig(service, workDir, RuntimeConfig{Values: map[string]RuntimeSettingValue{
+		"workdir": {Value: workDir, Source: "unknown"},
+	}})
+}
+
+// NewWithRuntimeConfig includes the resolved server-side values available to
+// the read-only runtime settings route.
+func NewWithRuntimeConfig(service *core.Service, workDir string, runtimeConfig RuntimeConfig) http.Handler {
+	a := &API{service: service, workDir: workDir, runtimeConfig: runtimeConfig}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)
 	mux.HandleFunc("GET /api/v1/workflows/active", a.activeWorkflow)
+	mux.HandleFunc("GET /api/v1/runtime/config", a.runtimeConfigView)
 	mux.HandleFunc("POST /api/v1/workflows/validate", a.workflow(false))
 	mux.HandleFunc("POST /api/v1/workflows/publish", a.workflow(true))
 	mux.HandleFunc("POST /api/v1/sessions", a.create)
@@ -104,7 +126,7 @@ func isLoopbackHost(host string) bool {
 }
 
 func routeExists(path string) bool {
-	if path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" {
+	if path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/runtime/config" || path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" {
 		return true
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
@@ -113,7 +135,7 @@ func routeExists(path string) bool {
 		len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "events" && parts[5] == "stream"
 }
 func knownRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
+	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/runtime/config" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
 		return true
 	}
 	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
@@ -178,6 +200,86 @@ func (a *API) activeWorkflow(w http.ResponseWriter, r *http.Request) {
 		WorkflowVersion string              `json:"workflow_version"`
 		Definition      workflow.Definition `json:"definition"`
 	}{definition.Version, definition})
+}
+
+func (a *API) runtimeConfigView(w http.ResponseWriter, _ *http.Request) {
+	values := safeRuntimeConfig(a.runtimeConfig.Values)
+	writeJSON(w, http.StatusOK, RuntimeConfig{Values: values})
+}
+
+func safeRuntimeConfig(input map[string]RuntimeSettingValue) map[string]RuntimeSettingValue {
+	keys := []string{"workdir", "model", "model-base-url", "model-timeout-ms", "api-key-env", "listen"}
+	values := make(map[string]RuntimeSettingValue, len(keys))
+	for _, key := range keys {
+		value, ok := input[key]
+		if !ok {
+			value.Source = "unknown"
+		}
+		if !safeRuntimeSource(value.Source) || !safeRuntimeValue(key, value.Value) {
+			value.Value = ""
+			value.Source = "unknown"
+		}
+		values[key] = value
+	}
+	return values
+}
+
+func safeRuntimeSource(source string) bool {
+	if source == "argument" || source == "default" || source == "library" || source == "unknown" {
+		return true
+	}
+	if strings.HasPrefix(source, "JIG_") {
+		for _, r := range source[len("JIG_"):] {
+			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func safeRuntimeValue(key, value string) bool {
+	switch key {
+	case "model-base-url":
+		if value == "" {
+			return true
+		}
+		u, err := url.Parse(value)
+		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
+	case "api-key-env":
+		if value == "" {
+			return true
+		}
+		for i, r := range value {
+			if i == 0 && (r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+				continue
+			}
+			if i > 0 && (r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+				continue
+			}
+			return false
+		}
+		return true
+	case "model-timeout-ms":
+		if value == "" {
+			return true
+		}
+		timeout, err := strconv.Atoi(value)
+		return err == nil && timeout > 0 && timeout <= workflow.MaximumTimeoutMS
+	case "listen":
+		if value == "" {
+			return true
+		}
+		host, port, err := net.SplitHostPort(value)
+		if err != nil || host == "" {
+			return false
+		}
+		n, err := strconv.Atoi(port)
+		return err == nil && n >= 0 && n <= 65535
+	default:
+		return true
+	}
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, out any) error {

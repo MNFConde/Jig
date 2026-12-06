@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,56 @@ func TestDefaultWorkflowInitializationAndModelBinding(t *testing.T) {
 	initial, err = svc.Workflow(ctx, first.ID)
 	if err != nil || initial.Model.Model != "first" {
 		t.Fatal("restore changed old session", err)
+	}
+}
+
+func TestDefaultModelUpdatesAreAtomicWithConcurrentSessionCreation(t *testing.T) {
+	ctx := context.Background()
+	svc, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	dir := t.TempDir()
+	svc.SetDefaultModel(&workflow.ModelConfig{Model: "initial", BaseURL: "http://example.test/initial"})
+
+	const creates = 12
+	states := make(chan string, creates)
+	errs := make(chan error, creates+1)
+	var group sync.WaitGroup
+	group.Add(creates + 1)
+	for range creates {
+		go func() {
+			defer group.Done()
+			state, err := svc.Create(ctx, dir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			states <- state.ID
+		}()
+	}
+	go func() {
+		defer group.Done()
+		for i := range 24 {
+			value := fmt.Sprintf("model-%d", i)
+			svc.SetDefaultModel(&workflow.ModelConfig{Model: value, BaseURL: "http://example.test/" + value})
+		}
+	}()
+	group.Wait()
+	close(states)
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for id := range states {
+		definition, err := svc.Workflow(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if definition.Model == nil || definition.Model.BaseURL != "http://example.test/"+definition.Model.Model {
+			t.Fatalf("created session got a torn model configuration: %+v", definition.Model)
+		}
 	}
 }
 

@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
-
-	"jig/session"
 	"strings"
 	"testing"
+
+	"jig/session"
+	"jig/workflow"
 )
 
 func TestModelSetupValidatesCredentialAndCorrection(t *testing.T) {
@@ -26,6 +27,24 @@ func TestModelSetupValidatesCredentialAndCorrection(t *testing.T) {
 	fields["model-base-url"] = "https://user:secret@example.com/v1"
 	if _, err := validateSetupModel(fields); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("unsafe address diagnostic: %v", err)
+	}
+}
+
+func TestRuntimeModelSettingReusesConfigValidationWithoutLeakingCredential(t *testing.T) {
+	t.Setenv("JIG_RUNTIME_MODEL_KEY", "private-value")
+	model, err := validateRuntimeModelSetting(&workflow.ModelConfig{
+		Model: "runtime-model", BaseURL: "https://example.com/v1", APIKeyEnv: "JIG_RUNTIME_MODEL_KEY", TimeoutMS: 45000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.APIKeyEnv != "JIG_RUNTIME_MODEL_KEY" || model.TimeoutMS != 45000 || strings.Contains(model.BaseURL, "private-value") {
+		t.Fatalf("validated model=%+v", model)
+	}
+	if _, err := validateRuntimeModelSetting(&workflow.ModelConfig{
+		Model: "runtime-model", BaseURL: "https://example.com/v1", APIKeyEnv: "JIG_RUNTIME_MODEL_MISSING", TimeoutMS: 30000,
+	}); err == nil || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("missing credential diagnostic=%v", err)
 	}
 }
 

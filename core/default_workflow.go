@@ -16,8 +16,10 @@ const defaultWorkflow = `{"schema_version":2,"start":"plan","nodes":[{"id":"plan
 type DefaultModelConfig = workflow.ModelConfig
 
 // SetDefaultModel selects a model for future sessions using the default workflow.
-// Configure the service before sharing it among goroutines.
+// Each concurrent session creation observes one complete model configuration.
 func (s *Service) SetDefaultModel(model *workflow.ModelConfig) {
+	s.defaultMu.Lock()
+	defer s.defaultMu.Unlock()
 	if model == nil {
 		s.defaultModel = nil
 		return
@@ -27,18 +29,26 @@ func (s *Service) SetDefaultModel(model *workflow.ModelConfig) {
 }
 
 func (s *Service) defaultSnapshots(ctx context.Context) (Publication, []byte, Publication, []byte, error) {
+	s.defaultMu.RLock()
+	var model *workflow.ModelConfig
+	if s.defaultModel != nil {
+		copy := *s.defaultModel
+		model = &copy
+	}
+	s.defaultMu.RUnlock()
+
 	base, snapshot, err := buildSnapshot(ctx, DefaultWorkflow())
 	if err != nil {
 		return Publication{}, nil, Publication{}, nil, err
 	}
-	if s.defaultModel == nil {
+	if model == nil {
 		return base, snapshot, base, snapshot, nil
 	}
 	var def workflow.Definition
 	if err := json.Unmarshal(DefaultWorkflow(), &def); err != nil {
 		return Publication{}, nil, Publication{}, nil, err
 	}
-	def.Model = s.defaultModel
+	def.Model = model
 	raw, err := json.Marshal(def)
 	if err != nil {
 		return Publication{}, nil, Publication{}, nil, err

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jig/core"
@@ -60,7 +61,137 @@ type WorkflowBackend interface {
 	PublishWorkflow(context.Context, []byte) (core.Publication, error)
 }
 
-type LocalBackend struct{ Service *core.Service }
+// RuntimeValue is a safe effective setting and its source. It never contains a
+// credential value; api-key-env is only the referenced environment variable name.
+type RuntimeValue struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// RuntimeSettings separates the process that executes the model from the
+// client process that connects to it.
+type RuntimeSettings struct {
+	Scope        string                  `json:"scope,omitempty"`
+	Values       map[string]RuntimeValue `json:"values"`
+	ClientValues map[string]RuntimeValue `json:"client_values,omitempty"`
+	Supported    bool                    `json:"supported"`
+	ReadOnly     bool                    `json:"read_only"`
+}
+
+// RuntimeSettingsBackend exposes the settings view without adding settings to
+// the core session operation interface.
+type RuntimeSettingsBackend interface {
+	RuntimeSettings(context.Context) (RuntimeSettings, error)
+}
+
+// RuntimeModelBackend can change only process-local defaults for future
+// default-workflow sessions.
+type RuntimeModelBackend interface {
+	SetRuntimeModel(context.Context, *workflow.ModelConfig) error
+}
+
+// RuntimeModelValidator is supplied by the application entry point so the TUI
+// can reuse config resolution without depending on the config package.
+type RuntimeModelValidator func(*workflow.ModelConfig) (*workflow.ModelConfig, error)
+
+type runtimeSettingsState struct {
+	mu       sync.RWMutex
+	settings RuntimeSettings
+}
+
+func newRuntimeSettingsState(settings RuntimeSettings) *runtimeSettingsState {
+	settings.Scope = "本地进程"
+	settings.Supported = true
+	settings.ReadOnly = false
+	return &runtimeSettingsState{settings: cloneRuntimeSettings(settings)}
+}
+
+func (s *runtimeSettingsState) snapshot() RuntimeSettings {
+	if s == nil {
+		return RuntimeSettings{Scope: "本地进程", Values: map[string]RuntimeValue{}, Supported: true}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneRuntimeSettings(s.settings)
+}
+
+func (s *runtimeSettingsState) updateModel(model *workflow.ModelConfig) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settings.Values == nil {
+		s.settings.Values = make(map[string]RuntimeValue)
+	}
+	values := s.settings.Values
+	values["model"] = RuntimeValue{Source: "本次 TUI"}
+	values["model-base-url"] = RuntimeValue{Source: "本次 TUI"}
+	values["api-key-env"] = RuntimeValue{Source: "本次 TUI"}
+	if model == nil {
+		return
+	}
+	values["model"] = RuntimeValue{Value: model.Model, Source: "本次 TUI"}
+	values["model-base-url"] = RuntimeValue{Value: model.BaseURL, Source: "本次 TUI"}
+	values["api-key-env"] = RuntimeValue{Value: model.APIKeyEnv, Source: "本次 TUI"}
+	values["model-timeout-ms"] = RuntimeValue{Value: strconv.Itoa(model.TimeoutMS), Source: "本次 TUI"}
+}
+
+func cloneRuntimeSettings(settings RuntimeSettings) RuntimeSettings {
+	clone := settings
+	clone.Values = cloneRuntimeValues(settings.Values)
+	clone.ClientValues = cloneRuntimeValues(settings.ClientValues)
+	return clone
+}
+
+func cloneRuntimeValues(values map[string]RuntimeValue) map[string]RuntimeValue {
+	if values == nil {
+		return nil
+	}
+	clone := make(map[string]RuntimeValue, len(values))
+	for key, value := range values {
+		clone[key] = value
+	}
+	return clone
+}
+
+type LocalBackend struct {
+	Service       *core.Service
+	settings      *runtimeSettingsState
+	validateModel RuntimeModelValidator
+}
+
+// NewLocalBackend adds the process configuration used by the settings page.
+func NewLocalBackend(service *core.Service, settings RuntimeSettings, validateModel RuntimeModelValidator) LocalBackend {
+	return LocalBackend{Service: service, settings: newRuntimeSettingsState(settings), validateModel: validateModel}
+}
+
+func (b LocalBackend) RuntimeSettings(context.Context) (RuntimeSettings, error) {
+	return b.settings.snapshot(), nil
+}
+
+func (b LocalBackend) SetRuntimeModel(ctx context.Context, model *workflow.ModelConfig) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if b.Service == nil {
+		return errors.New("local Jig service is unavailable")
+	}
+	var validated *workflow.ModelConfig
+	if model != nil {
+		if b.validateModel == nil {
+			return errors.New("local runtime model validator is unavailable")
+		}
+		var err error
+		validated, err = b.validateModel(model)
+		if err != nil {
+			return err
+		}
+	}
+	b.Service.SetDefaultModel(validated)
+	b.settings.updateModel(validated)
+	return nil
+}
 
 func (b LocalBackend) ListSessions(ctx context.Context, limit int, cursor string) (session.SessionPage, error) {
 	return b.Service.ListSessions(ctx, limit, cursor)
@@ -171,8 +302,9 @@ func (b LocalBackend) Subscribe(ctx context.Context, id string, after int64) (<-
 }
 
 type HTTPBackend struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL      string
+	Client       *http.Client
+	ClientValues map[string]RuntimeValue
 }
 
 func (*HTTPBackend) Remote() bool { return true }
@@ -183,6 +315,18 @@ func NewHTTPBackend(base string) (*HTTPBackend, error) {
 		return nil, errors.New("server URL must be an absolute http(s) URL without credentials, query, or fragment")
 	}
 	return &HTTPBackend{BaseURL: strings.TrimRight(base, "/"), Client: &http.Client{Timeout: 0}}, nil
+}
+
+type httpAPIError struct {
+	Code    string
+	Message string
+}
+
+func (e *httpAPIError) Error() string {
+	if e.Code == "" {
+		return e.Message
+	}
+	return e.Code + ": " + e.Message
 }
 
 type apiState struct {
@@ -232,7 +376,7 @@ func (b *HTTPBackend) request(ctx context.Context, method, path string, body any
 		if message == "" {
 			message = resp.Status
 		}
-		return fmt.Errorf("%s: %s", failure.Error.Code, message)
+		return &httpAPIError{Code: failure.Error.Code, Message: message}
 	}
 	if target == nil {
 		_, err = io.Copy(io.Discard, resp.Body)
@@ -242,6 +386,25 @@ func (b *HTTPBackend) request(ctx context.Context, method, path string, body any
 		return fmt.Errorf("decode HTTP response: %w", err)
 	}
 	return nil
+}
+
+func (b *HTTPBackend) RuntimeSettings(ctx context.Context) (RuntimeSettings, error) {
+	var result struct {
+		Values map[string]RuntimeValue `json:"values"`
+	}
+	if err := b.request(ctx, http.MethodGet, "/api/v1/runtime/config", nil, &result); err != nil {
+		if apiErr, ok := errors.AsType[*httpAPIError](err); ok && apiErr.Code == "not_found" {
+			return RuntimeSettings{
+				Scope: "服务端（只读）", Values: map[string]RuntimeValue{}, ClientValues: cloneRuntimeValues(b.ClientValues),
+				Supported: false, ReadOnly: true,
+			}, nil
+		}
+		return RuntimeSettings{}, fmt.Errorf("读取服务端运行配置失败：%w", err)
+	}
+	return RuntimeSettings{
+		Scope: "服务端（只读）", Values: result.Values, ClientValues: cloneRuntimeValues(b.ClientValues),
+		Supported: true, ReadOnly: true,
+	}, nil
 }
 
 func (b *HTTPBackend) Create(ctx context.Context, workDir string) (session.Session, error) {
