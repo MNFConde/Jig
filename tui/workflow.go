@@ -262,7 +262,11 @@ func editWorkflowJSON(raw []byte, path string, value []byte) ([]byte, error) {
 			return nil, err
 		}
 		root["model"] = encoded
-	case len(parts) == 3 && parts[0] == "nodes" && parts[1] != "" && parts[2] == "prompt":
+	case strings.HasPrefix(path, "nodes.") && strings.HasSuffix(path, ".prompt"):
+		nodeID := strings.TrimSuffix(strings.TrimPrefix(path, "nodes."), ".prompt")
+		if nodeID == "" {
+			return nil, fmt.Errorf("节点 ID 不能为空")
+		}
 		var prompt string
 		if err := json.Unmarshal(valueJSON, &prompt); err != nil {
 			return nil, fmt.Errorf("节点提示词必须是 JSON 字符串")
@@ -278,7 +282,7 @@ func editWorkflowJSON(raw []byte, path string, value []byte) ([]byte, error) {
 				return nil, fmt.Errorf("nodes[%d] 必须是 JSON 对象", index)
 			}
 			var id string
-			if err := json.Unmarshal(node["id"], &id); err != nil || id != parts[1] {
+			if err := json.Unmarshal(node["id"], &id); err != nil || id != nodeID {
 				continue
 			}
 			node["prompt"] = append(json.RawMessage(nil), valueJSON...)
@@ -291,7 +295,7 @@ func editWorkflowJSON(raw []byte, path string, value []byte) ([]byte, error) {
 			break
 		}
 		if !found {
-			return nil, fmt.Errorf("工作流中没有 ID 为 %q 的节点", parts[1])
+			return nil, fmt.Errorf("工作流中没有 ID 为 %q 的节点", nodeID)
 		}
 		encoded, err := json.Marshal(nodes)
 		if err != nil {

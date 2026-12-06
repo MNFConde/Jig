@@ -111,6 +111,32 @@ func TestWorkflowFieldEditingPreservesUnknownJSONFields(t *testing.T) {
 	}
 }
 
+func TestWorkflowNodePromptEditingSupportsDottedNodeIDs(t *testing.T) {
+	path, value, err := workflowSetArguments(`/workflow set nodes.agent.phase.with.dots.prompt "Updated prompt."`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"future_extension":{"keep":true},"nodes":[{"id":"agent.phase.with.dots","prompt":"Original prompt.","future_node_option":"keep"}]}`)
+	updated, err := editWorkflowJSON(raw, path, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root struct {
+		FutureExtension map[string]bool `json:"future_extension"`
+		Nodes           []struct {
+			ID               string `json:"id"`
+			Prompt           string `json:"prompt"`
+			FutureNodeOption string `json:"future_node_option"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(updated, &root); err != nil {
+		t.Fatal(err)
+	}
+	if len(root.Nodes) != 1 || root.Nodes[0].ID != "agent.phase.with.dots" || root.Nodes[0].Prompt != "Updated prompt." || root.Nodes[0].FutureNodeOption != "keep" || !root.FutureExtension["keep"] {
+		t.Fatalf("dotted node edit did not preserve the target and unknown fields: %+v", root)
+	}
+}
+
 func TestWorkflowDraftSaveDoesNotOverwriteAndClearsDirtyState(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
 	if err != nil {
