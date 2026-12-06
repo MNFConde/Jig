@@ -30,6 +30,12 @@ type workflowDraftMsg struct {
 	err        error
 }
 
+type workflowSaveMsg struct {
+	generation uint64
+	path       string
+	err        error
+}
+
 type workflowOperationMsg struct {
 	generation    uint64
 	action        string
@@ -102,6 +108,53 @@ func (m *model) loadWorkflowDraft(path string) tea.Cmd {
 	}
 }
 
+func (m *model) saveWorkflowDraft(path string) tea.Cmd {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		m.status = "用法：/workflow save JSON文件路径"
+		return nil
+	}
+	if len(m.workflowDraft) == 0 {
+		m.status = "当前没有可保存的工作流草稿"
+		return nil
+	}
+	if m.workflowBusy {
+		m.status = "工作流操作正在进行，请稍候"
+		return nil
+	}
+	m.workflowBusy = true
+	m.status = "正在保存工作流草稿…"
+	generation := m.generation
+	raw := append([]byte(nil), m.workflowDraft...)
+	return func() tea.Msg {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return workflowSaveMsg{generation: generation, path: path, err: err}
+		}
+		created := true
+		defer func() {
+			if created {
+				_ = os.Remove(path)
+			}
+		}()
+		written, writeErr := file.Write(raw)
+		if writeErr == nil && written != len(raw) {
+			writeErr = io.ErrShortWrite
+		}
+		if writeErr == nil {
+			writeErr = file.Sync()
+		}
+		if closeErr := file.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			return workflowSaveMsg{generation: generation, path: path, err: writeErr}
+		}
+		created = false
+		return workflowSaveMsg{generation: generation, path: path}
+	}
+}
+
 func (m *model) copyWorkflowToDraft(source string) {
 	var definition workflow.Definition
 	switch source {
@@ -127,6 +180,8 @@ func (m *model) copyWorkflowToDraft(source string) {
 		return
 	}
 	m.setWorkflowDraft(raw, "当前"+map[string]string{"active": "活跃工作流", "session": "会话绑定工作流"}[source])
+	m.workflowDraftDirty = true
+	m.exitPending = false
 	m.status = "已复制为草稿；当前活跃版本未改变"
 }
 
@@ -142,6 +197,118 @@ func (m *model) setWorkflowDraft(raw []byte, source string) {
 		return
 	}
 	m.workflowDraftVersion = definition.Version
+}
+
+func (m *model) editWorkflowDraft(path string, value []byte) error {
+	if len(m.workflowDraft) == 0 {
+		return fmt.Errorf("尚无草稿；先用 /workflow load PATH 或 /workflow use active|session 载入")
+	}
+	if m.workflowBusy {
+		return fmt.Errorf("工作流操作正在进行，请稍候")
+	}
+	updated, err := editWorkflowJSON(m.workflowDraft, path, value)
+	if err != nil {
+		return err
+	}
+	m.setWorkflowDraft(updated, m.workflowDraftSource)
+	m.workflowDraftDirty = true
+	m.exitPending = false
+	m.status = "已修改工作流草稿 " + path + "；原始未知字段仍保留，校验结果已清除"
+	m.syncViewport()
+	return nil
+}
+
+func editWorkflowJSON(raw []byte, path string, value []byte) ([]byte, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, fmt.Errorf("工作流草稿必须是合法 JSON 对象：%w", err)
+	}
+	if root == nil {
+		return nil, fmt.Errorf("工作流草稿根值必须是 JSON 对象")
+	}
+	var valueJSON json.RawMessage
+	if err := json.Unmarshal(value, &valueJSON); err != nil {
+		return nil, fmt.Errorf("新值必须是一个 JSON 字面量：%w", err)
+	}
+	if strings.TrimSpace(string(valueJSON)) == "null" {
+		return nil, fmt.Errorf("新值不能是 JSON null；请使用目标字段所需的字符串或整数")
+	}
+	parts := strings.Split(path, ".")
+	switch {
+	case len(parts) == 2 && parts[0] == "model" && (parts[1] == "model" || parts[1] == "base_url" || parts[1] == "timeout_ms" || parts[1] == "api_key_env"):
+		if parts[1] == "timeout_ms" {
+			var number int
+			if err := json.Unmarshal(valueJSON, &number); err != nil {
+				return nil, fmt.Errorf("model.timeout_ms 必须是 JSON 整数")
+			}
+		} else {
+			var text string
+			if err := json.Unmarshal(valueJSON, &text); err != nil {
+				return nil, fmt.Errorf("model.%s 必须是 JSON 字符串", parts[1])
+			}
+		}
+		var model map[string]json.RawMessage
+		if current, ok := root["model"]; ok && !strings.EqualFold(strings.TrimSpace(string(current)), "null") {
+			if err := json.Unmarshal(current, &model); err != nil {
+				return nil, fmt.Errorf("工作流的 model 字段必须是对象：%w", err)
+			}
+		}
+		if model == nil {
+			model = make(map[string]json.RawMessage)
+		}
+		model[parts[1]] = append(json.RawMessage(nil), valueJSON...)
+		encoded, err := json.Marshal(model)
+		if err != nil {
+			return nil, err
+		}
+		root["model"] = encoded
+	case len(parts) == 3 && parts[0] == "nodes" && parts[1] != "" && parts[2] == "prompt":
+		var prompt string
+		if err := json.Unmarshal(valueJSON, &prompt); err != nil {
+			return nil, fmt.Errorf("节点提示词必须是 JSON 字符串")
+		}
+		var nodes []json.RawMessage
+		if err := json.Unmarshal(root["nodes"], &nodes); err != nil {
+			return nil, fmt.Errorf("工作流的 nodes 字段必须是数组：%w", err)
+		}
+		found := false
+		for index, rawNode := range nodes {
+			var node map[string]json.RawMessage
+			if err := json.Unmarshal(rawNode, &node); err != nil || node == nil {
+				return nil, fmt.Errorf("nodes[%d] 必须是 JSON 对象", index)
+			}
+			var id string
+			if err := json.Unmarshal(node["id"], &id); err != nil || id != parts[1] {
+				continue
+			}
+			node["prompt"] = append(json.RawMessage(nil), valueJSON...)
+			encoded, err := json.Marshal(node)
+			if err != nil {
+				return nil, err
+			}
+			nodes[index] = encoded
+			found = true
+			break
+		}
+		if !found {
+			return nil, fmt.Errorf("工作流中没有 ID 为 %q 的节点", parts[1])
+		}
+		encoded, err := json.Marshal(nodes)
+		if err != nil {
+			return nil, err
+		}
+		root["nodes"] = encoded
+	default:
+		return nil, fmt.Errorf("仅支持 model.model|base_url|timeout_ms|api_key_env 或 nodes.NODE_ID.prompt")
+	}
+	updated, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("编码工作流草稿：%w", err)
+	}
+	if len(updated) > maxWorkflowDraftBytes {
+		return nil, fmt.Errorf("编辑后的工作流草稿超过 %d 字节", maxWorkflowDraftBytes)
+	}
+	return updated, nil
 }
 
 func (m *model) runWorkflowOperation(action string) tea.Cmd {
@@ -212,6 +379,8 @@ func (m *model) updateWorkflowMessage(message tea.Msg) (bool, tea.Cmd) {
 		if msg.generation != m.generation || msg.request != m.activeWorkflowRequest {
 			return true, nil
 		}
+		returnedFromEditor := m.workflowEditorReturned
+		m.workflowEditorReturned = false
 		m.activeWorkflowLoading = false
 		if msg.err != nil {
 			m.activeWorkflowLoaded = false
@@ -220,11 +389,58 @@ func (m *model) updateWorkflowMessage(message tea.Msg) (bool, tea.Cmd) {
 				m.activeWorkflowError = "远程服务不支持活跃工作流读取，请升级服务（" + msg.err.Error() + "）"
 			}
 			m.status = "活跃工作流读取失败：" + m.activeWorkflowError
+			if returnedFromEditor {
+				m.status = "网页编辑器已返回，但活跃版本刷新失败；现有草稿保留：" + m.activeWorkflowError
+			}
 		} else {
 			m.activeWorkflow = msg.definition
 			m.activeWorkflowLoaded = true
 			m.activeWorkflowError = ""
 			m.status = "活跃工作流已刷新 · " + shortVersion(msg.definition.Version)
+			if returnedFromEditor {
+				m.status = "已从网页编辑器返回；活跃版本已刷新 · " + shortVersion(msg.definition.Version) + "；TUI 草稿保留"
+			}
+		}
+		m.syncViewport()
+		return true, nil
+	case editorStartMsg:
+		if msg.generation != m.generation {
+			return true, nil
+		}
+		m.workflowEditorStarting = false
+		if msg.err != nil {
+			m.status = "网页编辑器启动失败；TUI 草稿保留，可继续使用终端 JSON 路径：" + msg.err.Error()
+			m.log = append(m.log, m.status)
+			m.syncViewport()
+			return true, nil
+		}
+		handle := msg.handle
+		m.workflowEditor = &handle
+		if msg.browserErr != nil {
+			m.status = fmt.Sprintf("编辑器已启动，但浏览器未能自动打开（%v）；请手动打开 %s。TUI 草稿保留", msg.browserErr, handle.URL)
+		} else {
+			m.status = "网页编辑器已打开；关闭所有编辑页后会刷新活跃版本，TUI 草稿保留"
+		}
+		m.syncViewport()
+		return true, waitEditor(m.ctx, handle, msg.generation)
+	case editorDoneMsg:
+		if msg.generation != m.generation {
+			return true, nil
+		}
+		m.workflowEditor = nil
+		m.workflowEditorReturned = true
+		if msg.err != nil {
+			m.log = append(m.log, "网页编辑器服务退出并报告错误："+msg.err.Error())
+		}
+		return true, m.refreshActiveWorkflow()
+	case editorURLMsg:
+		if msg.generation != m.generation {
+			return true, nil
+		}
+		if msg.err != nil {
+			m.status = fmt.Sprintf("已确认连接编辑器，但浏览器未能自动打开（%v）；请手动打开 %s。编辑后返回运行 /workflow editor returned", msg.err, msg.url)
+		} else {
+			m.status = "已打开用户确认的编辑器；编辑后返回运行 /workflow editor returned 刷新活跃版本，TUI 草稿保留"
 		}
 		m.syncViewport()
 		return true, nil
@@ -239,10 +455,26 @@ func (m *model) updateWorkflowMessage(message tea.Msg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		m.setWorkflowDraft(msg.raw, msg.source)
+		m.workflowDraftDirty = false
 		if m.workflowDiagnostic != "" {
 			m.status = "已载入草稿并保留解析诊断：" + m.workflowDiagnostic
 		} else {
 			m.status = "已从客户端文件载入草稿 · " + shortVersion(m.workflowDraftVersion)
+		}
+		m.syncViewport()
+		return true, nil
+	case workflowSaveMsg:
+		if msg.generation != m.generation {
+			return true, nil
+		}
+		m.workflowBusy = false
+		if msg.err != nil {
+			m.status = "工作流草稿保存失败；草稿仍保留且目标文件未覆盖：" + msg.err.Error()
+		} else {
+			m.workflowDraftSource = msg.path
+			m.workflowDraftDirty = false
+			m.exitPending = false
+			m.status = "工作流草稿已保存到新文件：" + msg.path
 		}
 		m.syncViewport()
 		return true, nil
@@ -302,6 +534,7 @@ func (m *model) updateWorkflowMessage(message tea.Msg) (bool, tea.Cmd) {
 		}
 		m.workflowValidatedVersion = msg.publication.Version
 		m.workflowDiagnostic = ""
+		m.workflowDraftDirty = false
 		m.log = append(m.log, m.status)
 		m.syncViewport()
 		return true, nil
@@ -313,12 +546,12 @@ func (m *model) updateWorkflowMessage(message tea.Msg) (bool, tea.Cmd) {
 func workflowPathArgument(text string) (string, error) {
 	argument := strings.TrimSpace(text)
 	if argument == "" {
-		return "", fmt.Errorf("用法：/workflow load JSON文件路径")
+		return "", fmt.Errorf("用法：/workflow load|save JSON文件路径")
 	}
 	if strings.HasPrefix(argument, "\"") {
 		path, err := strconv.Unquote(argument)
 		if err != nil {
-			return "", fmt.Errorf("解析 JSON 文件路径：%w", err)
+			return "", fmt.Errorf("解析工作流文件路径：%w", err)
 		}
 		return path, nil
 	}
@@ -329,6 +562,21 @@ func workflowPathArgument(text string) (string, error) {
 		return "", fmt.Errorf("文件路径不能包含换行")
 	}
 	return argument, nil
+}
+
+func workflowSetArguments(text string) (string, []byte, error) {
+	argument := strings.TrimSpace(strings.TrimPrefix(text, "/workflow set"))
+	fields := strings.Fields(argument)
+	if len(fields) < 2 {
+		return "", nil, fmt.Errorf("用法：/workflow set model.FIELD JSON_VALUE 或 /workflow set nodes.NODE_ID.prompt JSON_STRING")
+	}
+	path := fields[0]
+	valueStart := strings.Index(argument, path) + len(path)
+	value := strings.TrimSpace(argument[valueStart:])
+	if value == "" {
+		return "", nil, fmt.Errorf("新值必须是一个 JSON 字面量")
+	}
+	return path, []byte(value), nil
 }
 
 func (m *model) workflowPageContent() []string {
@@ -347,6 +595,9 @@ func (m *model) workflowPageContent() []string {
 	draft := "无"
 	if len(m.workflowDraft) > 0 {
 		draft = m.workflowDraftSource
+		if m.workflowDraftDirty {
+			draft += " · 有未保存修改"
+		}
 		if m.workflowDraftVersion != "" {
 			draft += " · " + shortVersion(m.workflowDraftVersion)
 		} else {
@@ -360,10 +611,21 @@ func (m *model) workflowPageContent() []string {
 		"活跃工作流版本：" + active,
 		"当前会话绑定版本：" + bound,
 		"当前草稿：" + draft,
-		"/workflow load PATH · /workflow validate",
-		"/workflow publish · /workflow refresh",
-		"/workflow use active|session · /workflow discard",
-		"PATH 由客户端载入；发布只影响之后创建的会话。",
+		"/workflow editor · /workflow load PATH",
+		"/workflow set model.FIELD JSON_VALUE",
+		"/workflow set nodes.NODE_ID.prompt JSON_STRING",
+		"model.api_key_env 只填写环境变量名，绝不填写凭据值。",
+		"/workflow validate · /workflow publish · /workflow save PATH",
+		"/workflow use active|session · /workflow refresh · /workflow discard",
+		"路径由客户端载入；发布只影响新会话，现有会话保持绑定版本。",
+	}
+	if m.workflowEditorConfirmURL {
+		lines = append(lines, "确认该编辑器与当前 TUI 使用同一服务/数据库后，再输入 /workflow editor confirm same-store。")
+	}
+	if m.editorOptions.EditorURL != "" {
+		lines = append(lines, "已配置外部编辑器地址；连接前需确认同一服务和数据库。返回后运行 /workflow editor returned。")
+	} else if m.editorOptions.StartEditor == nil {
+		lines = append(lines, "本平台未提供网页编辑器；使用终端 JSON 草稿编辑、校验与发布。")
 	}
 	if m.workflowDiagnostic != "" {
 		lines = append(lines, "诊断："+m.workflowDiagnostic)
@@ -371,9 +633,9 @@ func (m *model) workflowPageContent() []string {
 	if m.width > 0 && m.width <= 56 || m.height > 0 && m.height <= 12 {
 		return []string{
 			"活跃版本：" + active,
-			"会话绑定：" + bound,
-			"草稿：" + draft,
-			"/workflow load PATH",
+			"会话绑定：" + bound + " · 草稿：" + draft,
+			"/workflow editor · /workflow load PATH",
+			"/workflow set model.FIELD JSON_VALUE / nodes.ID.prompt",
 			"/workflow validate · /workflow publish",
 		}
 	}
@@ -384,6 +646,12 @@ func (m *model) workflowLogLines() []string {
 	lines := make([]string, 0, 32)
 	if m.workflowBusy {
 		lines = append(lines, mutedStyle.Render("工作流操作进行中；当前草稿不会自动丢弃。"))
+	}
+	if m.workflowEditorStarting {
+		lines = append(lines, mutedStyle.Render("正在启动网页编辑器；TUI 草稿会保留。"))
+	}
+	if m.workflowEditor != nil {
+		lines = append(lines, "网页编辑器正在运行："+m.workflowEditor.URL)
 	}
 	if m.activeWorkflowLoaded {
 		lines = append(lines, "活跃工作流定义（版本 "+m.activeWorkflow.Version+"）：")

@@ -44,7 +44,7 @@ func TestRemoteTUIForwardsWorkdirToServer(t *testing.T) {
 				fmt.Fprint(w, `{"session_id":"created","status":"ready"}`)
 			}))
 			defer server.Close()
-			command := tuiCommand(nil, func(ctx context.Context, backend tui.Backend, dir, _ string) error {
+			command := tuiCommand(nil, nil, func(ctx context.Context, backend tui.Backend, dir, _ string, _ tui.RunOptions) error {
 				_, err := backend.Create(ctx, dir)
 				return err
 			})
@@ -69,5 +69,20 @@ func TestRemoteTUIForwardsWorkdirToServer(t *testing.T) {
 				t.Fatal("server received no request")
 			}
 		})
+	}
+}
+
+func TestRemoteTUIEditorURLNeverStartsClientLocalEditor(t *testing.T) {
+	var captured tui.RunOptions
+	command := tuiCommand(nil, nil, func(_ context.Context, _ tui.Backend, _, _ string, options tui.RunOptions) error {
+		captured = options
+		return nil
+	})
+	command.SetArgs([]string{"--server", "http://127.0.0.1:8080", "--editor-url", "https://editor.example"})
+	if err := command.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if captured.EditorURL != "https://editor.example" || captured.StartEditor != nil || captured.OpenBrowser == nil {
+		t.Fatalf("remote TUI editor options = %+v; remote mode must not start a local editor process", captured)
 	}
 }

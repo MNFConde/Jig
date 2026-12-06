@@ -46,3 +46,11 @@ TUI 的本地与 HTTP backend 共用摘要和事件分页接口。会话页显�
 HTTP 新增只读 `GET /api/v1/workflows/active`，返回活跃版本和定义；本地使用 `core.Service.ActiveWorkflow`，校验和发布继续复用 `core.ValidateWorkflow`/`PublishWorkflow`。远程旧服务没有新路由时显示不支持读取，不回退到客户端数据库。当前阶段只提供 JSON 文件加载与快照复制；终端内编辑能力属于后续 9.7。
 
 Linux x86_64、Go `1.27.4 linux/amd64`：`go test ./tui ./web ./core ./workflow ./session` 和 README `make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。测试覆盖活跃路由版本刷新、HTTP 请求载荷、本地/远程工作流入口、活跃与绑定定义区分、草稿原文保留、校验失败不改活跃版本、丢失发布响应后的版本核对、48×12 终端工作流入口可见及菜单进入后输入框重新聚焦，以及真实本地发布后旧会话继续绑定旧版、新会话绑定新版。阶段整体覆盖率目标和 README `make check` 仍由 9-G 验收。
+
+## 9-E 网页编辑器入口与终端编辑路径
+
+2026-12-06 完成执行清单 9.6–9.7。本地 Linux TUI 的 `/workflow editor` 通过隐藏的 ready-URL 握手启动独立 `jig editor` 子进程，并将相同数据库路径传给它；编辑服务仍由既有静态资源、loopback listener、HTTP server 和多页面租约控制。子进程启动失败或浏览器无法打开时，TUI 显示错误和可手动打开的 loopback 地址；编辑页全部关闭后服务按现有租约规则退出，TUI 刷新活跃工作流。并行运行的 Agent HTTP 服务在编辑器退出后保持可用。活跃定义刷新不会覆盖当前草稿或改动会话绑定的工作流版本。
+
+`jig tui --editor-url URL` 仅接受 loopback URL（SSH 转发使用客户端 loopback 地址）；TUI 要求用户确认它对应同一服务和数据库，浏览器返回后运行 `/workflow editor returned` 刷新活跃定义。远程 TUI 不启动客户端本地编辑服务；Windows/macOS、远程以及无浏览器环境明确使用终端 JSON 路径。`/workflow set model.FIELD JSON_VALUE` 可编辑模型名、地址、超时和凭据环境变量名；`/workflow set nodes.NODE_ID.prompt JSON_STRING` 可编辑节点提示词。更新只改目标字段并保留其他原始 JSON（含未知字段），无效值不改变草稿。`/workflow save PATH` 用独占创建方式保存新文件，拒绝覆盖；未保存修改在退出时先提示，且可由用户显式丢弃或再次确认退出。
+
+Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd64`：`go test ./tui ./cmd/jig ./web`、README 对应 `make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。`GOOS=windows GOARCH=amd64 go build -o /tmp/jig-phase9e-windows.exe ./cmd/jig` 与 `GOOS=darwin GOARCH=arm64 go build -o /tmp/jig-phase9e-darwin ./cmd/jig` 交叉构建通过。新增行为覆盖未知字段保留、目标值错误、草稿保存与不覆盖、退出确认、浏览器失败时手动地址、编辑页退出后的 active 刷新、当前会话版本绑定、远程 URL 同库确认/返回刷新、loopback URL 校验、编辑器实际 ready-URL 监听以及 Agent 服务与编辑服务的独立关闭。`make check-coverage` 当前中期为 **74.7%**；阶段 9 终点目标仍为至少 **77.1%**，交由 9-G 验收，不将该中间值视为阶段结束。

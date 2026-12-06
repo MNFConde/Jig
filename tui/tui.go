@@ -65,6 +65,24 @@ type sessionsMsg struct {
 	pageCursors []string
 }
 
+type editorStartMsg struct {
+	generation uint64
+	handle     EditorHandle
+	err        error
+	browserErr error
+}
+
+type editorDoneMsg struct {
+	generation uint64
+	err        error
+}
+
+type editorURLMsg struct {
+	generation uint64
+	url        string
+	err        error
+}
+
 type page int
 
 const (
@@ -80,6 +98,7 @@ var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
 type model struct {
 	ctx                      context.Context
 	backend                  Backend
+	editorOptions            RunOptions
 	workDir                  string
 	initialID                string
 	state                    session.Session
@@ -95,6 +114,13 @@ type model struct {
 	workflowValidatedVersion string
 	workflowDiagnostic       string
 	workflowBusy             bool
+	workflowDraftDirty       bool
+	workflowEditorStarting   bool
+	workflowEditor           *EditorHandle
+	workflowEditorReturned   bool
+	workflowEditorConfirmURL bool
+	workflowRemoteEditorOpen bool
+	exitPending              bool
 	events                   []session.Event
 	cursor                   int64
 	input                    textinput.Model
@@ -130,17 +156,25 @@ type model struct {
 
 // Run opens or creates a session and runs the interactive interface.
 func Run(ctx context.Context, backend Backend, workDir, sessionID string) error {
+	return RunWithOptions(ctx, backend, workDir, sessionID, RunOptions{})
+}
+
+// RunWithOptions opens or creates a session and runs the interface with optional
+// browser editor integration.
+func RunWithOptions(ctx context.Context, backend Backend, workDir, sessionID string, options RunOptions) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	input := textinput.New()
 	input.Placeholder = "输入任务开始；暂停时按 Enter 继续；/switch ID 切换"
 	input.Prompt = "> "
 	input.CharLimit = 12000
 	input.Focus()
-	m := model{ctx: ctx, backend: backend, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
+	m := model{ctx: runCtx, backend: backend, editorOptions: options, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
 	m.newSession = sessionID == ""
 	if selected, ok := backend.(interface{ OfflineSelected() bool }); ok {
 		m.demoAllowed = selected.OfflineSelected()
 	}
-	program := tea.NewProgram(&m, tea.WithContext(ctx), tea.WithAltScreen())
+	program := tea.NewProgram(&m, tea.WithContext(runCtx), tea.WithAltScreen())
 	_, err := program.Run()
 	if err != nil {
 		return fmt.Errorf("run TUI: %w", err)
@@ -598,6 +632,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyCtrlC || (msg.Type == tea.KeyRunes && string(msg.Runes) == "\x03") {
+			if m.workflowDraftDirty && !m.exitPending {
+				m.exitPending = true
+				m.status = "工作流草稿有未保存修改；用 /workflow save PATH 保存或 /workflow discard 丢弃，再按 Ctrl+C 确认退出。"
+				m.syncViewport()
+				return m, m.input.Focus()
+			}
 			if m.cancelWatch != nil {
 				m.cancelWatch()
 			}
@@ -692,6 +732,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			text := strings.TrimSpace(m.input.Value())
 			m.input.Reset()
 			m.input.Focus()
+			m.exitPending = false
 			if text == "" {
 				if m.page == pageSessions && len(m.sessions) > 0 && m.sessionIndex < len(m.sessions) {
 					return m, m.openSession(m.sessions[m.sessionIndex].ID)
@@ -890,6 +931,36 @@ func (m *model) submit(text string) tea.Cmd {
 					return nil
 				}
 				return m.runWorkflowOperation(fields[1])
+			case "set":
+				path, value, err := workflowSetArguments(text)
+				if err != nil {
+					m.status = err.Error()
+					return nil
+				}
+				if err := m.editWorkflowDraft(path, value); err != nil {
+					m.status = "工作流编辑失败；草稿未改变：" + err.Error()
+					m.syncViewport()
+				}
+				return nil
+			case "save":
+				path, err := workflowPathArgument(strings.TrimSpace(strings.TrimPrefix(text, "/workflow save")))
+				if err != nil {
+					m.status = err.Error()
+					return nil
+				}
+				return m.saveWorkflowDraft(path)
+			case "editor":
+				if len(fields) == 2 {
+					return m.startWorkflowEditor()
+				}
+				if len(fields) == 3 && fields[2] == "returned" {
+					return m.workflowEditorReturnedCommand()
+				}
+				if len(fields) == 4 && fields[2] == "confirm" && fields[3] == "same-store" {
+					return m.confirmWorkflowEditorURL()
+				}
+				m.status = "用法：/workflow editor [confirm same-store|returned]"
+				return nil
 			case "discard":
 				if len(fields) != 2 {
 					m.status = "用法：/workflow discard"
@@ -904,11 +975,13 @@ func (m *model) submit(text string) tea.Cmd {
 				m.workflowDraftVersion = ""
 				m.workflowValidatedVersion = ""
 				m.workflowDiagnostic = ""
+				m.workflowDraftDirty = false
+				m.exitPending = false
 				m.status = "已显式丢弃工作流草稿"
 				m.syncViewport()
 				return nil
 			default:
-				m.status = "用法：/workflow [refresh|load PATH|use active|session|validate|publish|discard]"
+				m.status = "用法：/workflow [refresh|load PATH|use active|session|set PATH JSON_VALUE|save PATH|validate|publish|editor|discard]"
 				return nil
 			}
 		case "/history":
@@ -1118,11 +1191,11 @@ func (m *model) pageContent() []string {
 		return []string{"设置入口尚未开放；当前配置由启动参数或 JIG_ 环境变量提供。"}
 	case pageHelp:
 		return []string{
-			"Tab 聚焦导航；↑↓ 选择，1–3 直达，Enter 打开；Esc 返回首页。",
-			"F1 或 /help 打开帮助；从帮助按 Esc 返回打开前的页面。",
-			"会话：/new、/sessions、/find、/switch ID、/history；工作流：/workflow [命令]。",
-			"失败恢复：/failure、/confirm KEY JSON、/retry [KEY]；选择：/demo、/model。",
-			"输入普通文本开始任务；暂停时空输入后按 Enter 继续；Ctrl+C 退出。",
+			"Tab 导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回 · F1帮助。",
+			"会话：/new /sessions /find /switch ID /history。",
+			"工作流：/workflow；/workflow set model.FIELD JSON_VALUE 或 nodes.ID.prompt JSON_STRING。",
+			"网页：/workflow editor；保存：/workflow save PATH；外部地址需确认同一数据库，返回用 /workflow editor returned。",
+			"失败：/failure /confirm KEY JSON /retry；/demo /model；输入任务；暂停按 Enter继续；Ctrl+C退出。",
 		}
 	default:
 		return []string{"输入任务开始；用 Tab 选择会话、工作流或设置。"}

@@ -2,12 +2,15 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"jig/core"
 	"jig/session"
@@ -25,6 +28,274 @@ type workflowManagerTestBackend struct {
 	validationCalls int
 	publishCalls    int
 	lastDefinition  []byte
+}
+
+func TestWorkflowFieldEditingPreservesUnknownJSONFields(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "examples", "model-two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	root["future_extension"] = json.RawMessage(`{"retained":[1,"two"]}`)
+	var nodes []json.RawMessage
+	if err := json.Unmarshal(root["nodes"], &nodes); err != nil {
+		t.Fatal(err)
+	}
+	for index, rawNode := range nodes {
+		var node map[string]json.RawMessage
+		if err := json.Unmarshal(rawNode, &node); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		_ = json.Unmarshal(node["id"], &id)
+		if id == "inspect" {
+			node["future_node_option"] = json.RawMessage(`{"preserve":true}`)
+			nodes[index], err = json.Marshal(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	root["nodes"], err = json.Marshal(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := model{ctx: context.Background(), input: textinputModelForTest()}
+	m.setWorkflowDraft(raw, "fixture")
+	for _, command := range []string{
+		`/workflow set model.model "updated-model"`,
+		`/workflow set model.base_url "https://models.example/v1"`,
+		`/workflow set model.timeout_ms 45000`,
+		`/workflow set model.api_key_env "JIG_TEST_KEY"`,
+		`/workflow set nodes.inspect.prompt "Read the source and keep this unknown data."`,
+	} {
+		m.submit(command)
+	}
+	var edited map[string]any
+	if err := json.Unmarshal(m.workflowDraft, &edited); err != nil {
+		t.Fatal(err)
+	}
+	modelValue := edited["model"].(map[string]any)
+	if modelValue["model"] != "updated-model" || modelValue["base_url"] != "https://models.example/v1" || modelValue["timeout_ms"] != float64(45000) || modelValue["api_key_env"] != "JIG_TEST_KEY" {
+		t.Fatalf("model fields were not edited: %#v", modelValue)
+	}
+	if _, ok := edited["future_extension"]; !ok {
+		t.Fatal("unknown top-level field was dropped")
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(m.workflowDraft, &generic); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range generic["nodes"].([]any) {
+		node := item.(map[string]any)
+		if node["id"] == "inspect" {
+			if node["prompt"] != "Read the source and keep this unknown data." || node["future_node_option"].(map[string]any)["preserve"] != true {
+				t.Fatalf("node prompt or unknown field was lost: %#v", node)
+			}
+		}
+	}
+	if !m.workflowDraftDirty {
+		t.Fatal("field edits were not marked as unsaved")
+	}
+	before := append([]byte(nil), m.workflowDraft...)
+	m.submit(`/workflow set model.timeout_ms "not a number"`)
+	if string(before) != string(m.workflowDraft) {
+		t.Fatal("invalid field value changed the draft")
+	}
+}
+
+func TestWorkflowDraftSaveDoesNotOverwriteAndClearsDirtyState(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "original.json")
+	if err := os.WriteFile(source, []byte("original source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "saved draft.json")
+	m := model{ctx: context.Background(), input: textinputModelForTest(), workflowDraft: raw, workflowDraftSource: source, workflowDraftDirty: true}
+	save := m.submit("/workflow save " + strconv.Quote(destination))
+	updated, _ := m.Update(save())
+	m = *updated.(*model)
+	got, err := os.ReadFile(destination)
+	if err != nil || string(got) != string(raw) {
+		t.Fatalf("saved draft = %q, err = %v", got, err)
+	}
+	if m.workflowDraftDirty || m.workflowDraftSource != destination {
+		t.Fatalf("saved draft state is dirty or points to old source: dirty=%t source=%q", m.workflowDraftDirty, m.workflowDraftSource)
+	}
+	save = m.submit("/workflow save " + strconv.Quote(source))
+	updated, _ = m.Update(save())
+	m = *updated.(*model)
+	if sourceContents, err := os.ReadFile(source); err != nil || string(sourceContents) != "original source" {
+		t.Fatalf("save overwrote source: content=%q err=%v", sourceContents, err)
+	}
+	if string(m.workflowDraft) != string(raw) || !strings.Contains(m.status, "未覆盖") {
+		t.Fatalf("failed save did not preserve draft or explain no overwrite: %q", m.status)
+	}
+}
+
+func TestWorkflowEditorCloseRefreshesActiveWithoutReplacingDraft(t *testing.T) {
+	oldRaw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRaw, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldActive, err := workflow.Parse(oldRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newActive, err := workflow.Parse(newRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	manager := &workflowManagerTestBackend{testBackend: &testBackend{}, active: oldActive}
+	openErr := errors.New("no graphical browser")
+	startCalls, openedURL := 0, ""
+	m := model{
+		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
+		page: pageWorkflow, state: sessionForWorkflowTest("session-a", "pinned-version"),
+		activeWorkflow: oldActive, activeWorkflowLoaded: true,
+		workflowDraft: []byte("uncommitted draft"), workflowDraftDirty: true,
+		editorOptions: RunOptions{
+			StartEditor: func(context.Context) (EditorHandle, error) {
+				startCalls++
+				return EditorHandle{URL: "http://127.0.0.1:43121", Done: done}, nil
+			},
+			OpenBrowser: func(url string) error { openedURL = url; return openErr },
+		},
+	}
+	start := m.submit("/workflow editor")
+	if startCalls != 0 || start == nil {
+		t.Fatal("editor startup was not deferred to the TUI command")
+	}
+	started := start().(editorStartMsg)
+	updated, wait := m.Update(started)
+	m = *updated.(*model)
+	if startCalls != 1 || openedURL != "http://127.0.0.1:43121" || !strings.Contains(m.status, openedURL) || !strings.Contains(m.status, openErr.Error()) {
+		t.Fatalf("browser failure did not leave a manual URL: starts=%d url=%q status=%q", startCalls, openedURL, m.status)
+	}
+	manager.active = newActive
+	done <- nil
+	close(done)
+	closed := wait().(editorDoneMsg)
+	updated, refresh := m.Update(closed)
+	m = *updated.(*model)
+	if refresh == nil {
+		t.Fatal("editor close did not refresh the active workflow")
+	}
+	updated, _ = m.Update(refresh())
+	m = *updated.(*model)
+	if !m.activeWorkflowLoaded || m.activeWorkflow.Version != newActive.Version {
+		t.Fatalf("active workflow was not refreshed after editor close: %+v", m.activeWorkflow)
+	}
+	if string(m.workflowDraft) != "uncommitted draft" || !m.workflowDraftDirty || m.state.WorkflowVersion != "pinned-version" {
+		t.Fatalf("editor return replaced draft or session snapshot: draft=%q dirty=%t bound=%q", m.workflowDraft, m.workflowDraftDirty, m.state.WorkflowVersion)
+	}
+}
+
+func TestExternalWorkflowEditorRequiresSameStoreConfirmationAndRefreshesOnReturn(t *testing.T) {
+	oldRaw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRaw, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldActive, _ := workflow.Parse(oldRaw)
+	newActive, _ := workflow.Parse(newRaw)
+	manager := &workflowManagerTestBackend{testBackend: &testBackend{}, active: newActive}
+	openCalls := 0
+	m := model{
+		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
+		page: pageWorkflow, state: sessionForWorkflowTest("session-a", "pinned-version"),
+		activeWorkflow: oldActive, activeWorkflowLoaded: true,
+		workflowDraft: []byte("current draft"), workflowDraftDirty: true,
+		editorOptions: RunOptions{EditorURL: "https://127.0.0.1:44121/", OpenBrowser: func(url string) error {
+			openCalls++
+			if url != "https://127.0.0.1:44121" {
+				t.Fatalf("opened URL=%q", url)
+			}
+			return nil
+		}},
+	}
+	if cmd := m.submit("/workflow editor"); cmd != nil || openCalls != 0 || !m.workflowEditorConfirmURL {
+		t.Fatal("external editor opened before same-store confirmation")
+	}
+	opened := m.submit("/workflow editor confirm same-store")
+	updated, _ := m.Update(opened())
+	m = *updated.(*model)
+	if openCalls != 1 || !m.workflowRemoteEditorOpen || !strings.Contains(m.status, "返回运行 /workflow editor returned") {
+		t.Fatalf("external editor connection was not confirmed or explained: calls=%d status=%q", openCalls, m.status)
+	}
+	returned := m.submit("/workflow editor returned")
+	updated, _ = m.Update(returned())
+	m = *updated.(*model)
+	if m.activeWorkflow.Version != newActive.Version || string(m.workflowDraft) != "current draft" || m.state.WorkflowVersion != "pinned-version" {
+		t.Fatalf("return did not refresh active while preserving draft and session binding: active=%q draft=%q bound=%q", m.activeWorkflow.Version, m.workflowDraft, m.state.WorkflowVersion)
+	}
+	if !strings.Contains(m.status, "TUI 草稿保留") {
+		t.Fatalf("return status omitted draft preservation: %q", m.status)
+	}
+}
+
+func TestEditorURLRequiresAValidLoopbackOrigin(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		valid bool
+	}{
+		{value: "http://127.0.0.1:4312", valid: true},
+		{value: "https://localhost:4312/", valid: true},
+		{value: "https://192.0.2.12:4312"},
+		{value: "http://user:secret@127.0.0.1:4312"},
+		{value: "http://127.0.0.1:4312/editor"},
+		{value: "http://127.0.0.1:4312?"},
+		{value: "http://127.0.0.1:4312#"},
+		{value: "http://127.0.0.1:4312/?token=secret"},
+	} {
+		got, err := validateEditorURL(test.value)
+		if test.valid && (err != nil || got == "") {
+			t.Errorf("validateEditorURL(%q) = %q, %v", test.value, got, err)
+		}
+		if !test.valid && err == nil {
+			t.Errorf("validateEditorURL(%q) unexpectedly succeeded as %q", test.value, got)
+		}
+	}
+}
+
+func TestWorkflowExitRequiresConfirmationForUnsavedDraft(t *testing.T) {
+	m := model{workflowDraftDirty: true, input: textinputModelForTest()}
+	updated, firstCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = *updated.(*model)
+	if !m.exitPending || !strings.Contains(m.status, "未保存修改") {
+		t.Fatalf("first exit did not warn about draft: pending=%t status=%q", m.exitPending, m.status)
+	}
+	if firstCmd != nil {
+		if _, quits := firstCmd().(tea.QuitMsg); quits {
+			t.Fatal("first Ctrl+C unexpectedly quit the TUI")
+		}
+	}
+	_, secondCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if secondCmd == nil {
+		t.Fatal("second Ctrl+C did not confirm exit")
+	}
+	if _, quits := secondCmd().(tea.QuitMsg); !quits {
+		t.Fatal("second Ctrl+C did not return tea.Quit")
+	}
 }
 
 func (b *workflowManagerTestBackend) ActiveWorkflow(context.Context) (workflow.Definition, error) {

@@ -125,7 +125,9 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		configCmd.Flags().String(name, "", "runtime "+name)
 	}
 	root.AddCommand(configCmd)
-	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func(ctx context.Context, backend jigtui.Backend, dir, id string) error {
+	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func() (string, error) {
+		return databasePath(opts.database, opts.databaseSet)
+	}, func(ctx context.Context, backend jigtui.Backend, dir, id string, editorOptions jigtui.RunOptions) error {
 		if local, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
 			backend = requireModelSelection{LocalBackend: local}
 		}
@@ -139,7 +141,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 				backend = offlineSelected{LocalBackend: local}
 			}
 		}
-		return jigtui.Run(ctx, backend, dir, id)
+		return jigtui.RunWithOptions(ctx, backend, dir, id, editorOptions)
 	}))
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		explicit := map[string]string{}
@@ -339,11 +341,13 @@ func serveCommand(open openService, wrap bindAction, workDir func() string) *cob
 
 func editorCommand(open openService, wrap bindAction) *cobra.Command {
 	var address, assets string
-	var noBrowser bool
+	var noBrowser, readyURL bool
 	cmd := &cobra.Command{Use: "editor", Short: "Open the local workflow editor", Args: cobra.NoArgs}
 	cmd.Flags().StringVar(&address, "listen", "127.0.0.1:0", "editor HTTP listen address (loopback only)")
 	cmd.Flags().StringVar(&assets, "assets", "", "built editor assets directory (defaults to web/dist beside the project or executable)")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the URL without launching a browser")
+	cmd.Flags().BoolVar(&readyURL, "ready-url", false, "write the started editor URL to stdout for TUI integration")
+	_ = cmd.Flags().MarkHidden("ready-url")
 	wrap(cmd, func(ctx context.Context, _ []string) (response, error) {
 		assetDir, err := resolveEditorAssets(assets)
 		if err != nil {
@@ -369,7 +373,11 @@ func editorCommand(open openService, wrap bindAction) *cobra.Command {
 		editor := web.NewEditor(svc, os.DirFS(assetDir))
 		server := &http.Server{Handler: editor.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 		url := "http://" + listener.Addr().String()
-		fmt.Fprintf(cmd.ErrOrStderr(), "Jig editor: %s (Ctrl+C to stop)\n", url)
+		if readyURL {
+			fmt.Fprintf(cmd.OutOrStdout(), "JIG_EDITOR_URL=%s\n", url)
+		} else {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Jig editor: %s (Ctrl+C to stop)\n", url)
+		}
 		if !noBrowser {
 			if err := launchEditorBrowser(url); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Could not open browser automatically: %v\n", err)
@@ -472,8 +480,8 @@ func launchEditorBrowser(url string) error {
 	return command.Process.Release()
 }
 
-func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, string, string) error) *cobra.Command {
-	var serverURL, sessionID, workDir string
+func tuiCommand(open openService, editorDatabase func() (string, error), runTUI func(context.Context, jigtui.Backend, string, string, jigtui.RunOptions) error) *cobra.Command {
+	var serverURL, sessionID, workDir, editorURL string
 	cmd := &cobra.Command{
 		Use:   "tui",
 		Short: "Open the interactive terminal interface",
@@ -497,12 +505,30 @@ func tuiCommand(open openService, runTUI func(context.Context, jigtui.Backend, s
 			if workDir == "" && serverURL == "" {
 				workDir = "."
 			}
-			return runTUI(cmd.Context(), backend, workDir, sessionID)
+			editorOptions := jigtui.RunOptions{EditorURL: editorURL, OpenBrowser: launchEditorBrowser}
+			if serverURL == "" && runtime.GOOS == "linux" {
+				if editorDatabase == nil {
+					return fmt.Errorf("cannot resolve the database path for the TUI editor")
+				}
+				database, err := editorDatabase()
+				if err != nil {
+					return fmt.Errorf("resolve editor database: %w", err)
+				}
+				executable, err := os.Executable()
+				if err != nil {
+					return fmt.Errorf("resolve Jig executable for editor: %w", err)
+				}
+				editorOptions.StartEditor = func(ctx context.Context) (jigtui.EditorHandle, error) {
+					return startEditorSubprocess(ctx, executable, database)
+				}
+			}
+			return runTUI(cmd.Context(), backend, workDir, sessionID, editorOptions)
 		},
 	}
 	cmd.Flags().StringVar(&serverURL, "server", "", "connect to an existing Jig HTTP service")
 	cmd.Flags().StringVar(&sessionID, "session", "", "open an existing session instead of creating one")
 	cmd.Flags().StringVar(&workDir, "workdir", "", "working directory for a newly created session")
+	cmd.Flags().StringVar(&editorURL, "editor-url", "", "connect to a workflow editor using the same service and database")
 	return cmd
 }
 
