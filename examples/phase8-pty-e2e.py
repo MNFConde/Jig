@@ -90,8 +90,15 @@ def main(binary):
             status, resumed_version = conn.execute("select status,workflow_version from sessions where session_id=?", (sid,)).fetchone()
         if status != "completed" or version != resumed_version:
             raise RuntimeError(f"resumed session status={status}, version={resumed_version}, original={version}")
-        if "stage8-private-key" in transcript or b"stage8-private-key" in model_db.read_bytes():
-            raise RuntimeError("credential leaked into terminal or database")
+        secret = b"stage8-private-key"
+        database_artifacts = [model_db, *model_db.parent.glob(model_db.name + "-*")]
+        leaked_artifact = next(
+            (artifact for artifact in database_artifacts if artifact.is_file() and secret in artifact.read_bytes()),
+            None,
+        )
+        if secret.decode() in transcript or leaked_artifact is not None:
+            location = f"database artifact {leaked_artifact.name}" if leaked_artifact is not None else "terminal"
+            raise RuntimeError(f"credential leaked into {location}")
         print("PASS environment model, direct task, pause, process restart, resume, credential protection")
 
 
