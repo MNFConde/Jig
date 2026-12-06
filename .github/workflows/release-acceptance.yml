@@ -78,6 +78,7 @@ jobs:
       - name: Extract the actual candidate for terminal tests
         run: python -c "import shutil; shutil.unpack_archive('dist/${{ matrix.archive }}', 'candidate-install')"
       - name: Exercise the installed TUI in a native terminal
+        timeout-minutes: 10
         run: |
           python -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py
           python examples/phase5-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
