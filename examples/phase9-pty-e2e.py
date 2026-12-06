@@ -320,7 +320,10 @@ def remote_acceptance(binary, root, model_url):
             raise RuntimeError("remote workflow publication changed the existing session binding")
 
         previous_id = latest_session(db)[0]
-        terminal.send("/new\r")
+        new_command_start = len(terminal.output)
+        terminal.send("/new")
+        terminal.drain("> /new", 8, "remote new-session command entered", since=new_command_start)
+        terminal.send("\r")
         new_id, _, new_version = wait_new_session(db, previous_id, timeout=18, terminal=terminal)
         terminal.drain(f"会话 {new_id}  ·  ready", 18, "remote session creation")
         if new_version != v2:
