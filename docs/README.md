@@ -2,7 +2,7 @@
 type: index
 status: active
 summary: "Jig 的文档入口与事实来源"
-updated: 2026-12-04
+updated: 2026-12-06
 ---
 
 # 文档地图
@@ -52,6 +52,7 @@ updated: 2026-12-04
 | [阶段 6 浏览器验收](testing/phase6.md) | Chromium 中的可视化编辑、核心校验/发布、多会话版本绑定及临时服务生命周期。 |
 | [阶段 7 首版交付验收](testing/phase7.md) | 三平台原生回归、安装、升级恢复、跨系统终端、性能与资源证据及自动化边界。 |
 | [阶段 8 验证](testing/phase8.md) | 阶段起点覆盖率和后续验收证据。 |
+| [阶段 9 验证](testing/phase9.md) | TUI 完整操作入口的阶段起点覆盖率、契约交付和后续验收证据。 |
 | [代码组织重构验证](testing/refactor.md) | 包边界、覆盖率基线与重构后比较、旧会话兼容和平台验证范围。 |
 | [执行清单](../todo.todo) | 当前可执行项目步骤。 |
 
