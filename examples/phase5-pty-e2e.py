@@ -112,6 +112,7 @@ class DropProxyHandler(http.server.BaseHTTPRequestHandler):
     drop_lock = threading.Lock()
     drop_next_transient = True
     stream_after_values = []
+    stream_path_values = []
     dropped = threading.Event()
 
     def log_message(self, *_args):
@@ -123,6 +124,7 @@ class DropProxyHandler(http.server.BaseHTTPRequestHandler):
         if is_stream:
             with self.drop_lock:
                 self.stream_after_values.append(urllib.parse.parse_qs(parsed.query).get("after", ["0"])[0])
+                self.stream_path_values.append(self.path)
         conn = http.client.HTTPConnection("127.0.0.1", self.target_port, timeout=180)
         headers = {"Host": f"127.0.0.1:{self.target_port}", "Connection": "keep-alive"}
         try:

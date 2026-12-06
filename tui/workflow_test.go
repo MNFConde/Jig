@@ -315,6 +315,124 @@ func (b *workflowManagerTestBackend) PublishWorkflow(_ context.Context, raw []by
 	return core.Publication{Version: b.validation.Version, Status: "published"}, b.publishErr
 }
 
+type sessionWorkflowTestBackend struct {
+	*workflowManagerTestBackend
+	pinned workflow.Definition
+}
+
+func (b *sessionWorkflowTestBackend) Workflow(context.Context, string) (workflow.Definition, error) {
+	return b.pinned, nil
+}
+
+func TestWorkflowCanCopyActiveAndSessionSnapshotsIntoDrafts(t *testing.T) {
+	activeRaw, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedRaw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := workflow.Parse(activeRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := workflow.Parse(pinnedRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &sessionWorkflowTestBackend{
+		workflowManagerTestBackend: &workflowManagerTestBackend{testBackend: &testBackend{}, active: active},
+		pinned:                     pinned,
+	}
+	m := model{
+		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
+		state:      sessionForWorkflowTest("session-pinned", pinned.Version),
+		definition: pinned, activeWorkflow: active, activeWorkflowLoaded: true,
+	}
+
+	m.copyWorkflowToDraft("active")
+	activeDraft, err := workflow.Parse(m.workflowDraft)
+	if err != nil || activeDraft.Version != active.Version || m.workflowDraftSource != "当前活跃工作流" || !m.workflowDraftDirty {
+		t.Fatalf("active workflow copy draft=%+v source=%q dirty=%t err=%v", activeDraft, m.workflowDraftSource, m.workflowDraftDirty, err)
+	}
+	m.copyWorkflowToDraft("session")
+	pinnedDraft, err := workflow.Parse(m.workflowDraft)
+	if err != nil || pinnedDraft.Version != pinned.Version || m.workflowDraftSource != "当前会话绑定工作流" || !m.workflowDraftDirty {
+		t.Fatalf("session workflow copy draft=%+v source=%q dirty=%t err=%v", pinnedDraft, m.workflowDraftSource, m.workflowDraftDirty, err)
+	}
+	before := append([]byte(nil), m.workflowDraft...)
+	m.copyWorkflowToDraft("unsupported")
+	if string(m.workflowDraft) != string(before) || !strings.Contains(m.status, "用法") {
+		t.Fatalf("invalid copy selector changed the draft or omitted guidance: status=%q", m.status)
+	}
+	m.activeWorkflowLoaded = false
+	m.copyWorkflowToDraft("active")
+	if string(m.workflowDraft) != string(before) || !strings.Contains(m.status, "先运行 /workflow refresh") {
+		t.Fatalf("copy without active workflow changed the draft: status=%q", m.status)
+	}
+	m.state.ID = ""
+	m.copyWorkflowToDraft("session")
+	if string(m.workflowDraft) != string(before) || !strings.Contains(m.status, "没有可复制") {
+		t.Fatalf("copy without session changed the draft: status=%q", m.status)
+	}
+}
+
+func TestWorkflowPathArgumentAndFailedPublishRefreshBranches(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		text string
+		want string
+		fail bool
+	}{
+		{name: "quoted path with spaces", text: `"/tmp/work flow.json"`, want: "/tmp/work flow.json"},
+		{name: "single quoted path", text: "'draft.json'", want: "draft.json"},
+		{name: "plain path", text: "draft.json", want: "draft.json"},
+		{name: "missing path", fail: true},
+		{name: "malformed quoted path", text: `"draft.json`, fail: true},
+		{name: "newline path", text: "draft.json\nother.json", fail: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := workflowPathArgument(test.text)
+			if test.fail && err == nil {
+				t.Fatalf("workflowPathArgument(%q) unexpectedly succeeded as %q", test.text, got)
+			}
+			if !test.fail && (err != nil || got != test.want) {
+				t.Fatalf("workflowPathArgument(%q) = %q, %v; want %q", test.text, got, err, test.want)
+			}
+		})
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := workflow.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := &workflowManagerTestBackend{
+		testBackend: &testBackend{}, active: definition,
+		validation: core.Publication{Version: definition.Version, Status: "validated"},
+		publishErr: errors.New("publish response lost"), activeErr: errors.New("active route unavailable"),
+	}
+	m := model{
+		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
+		state:         sessionForWorkflowTest("session-pinned", "pinned-version"),
+		workflowDraft: raw, workflowDraftVersion: definition.Version,
+		workflowValidatedVersion: definition.Version, workflowDraftDirty: true,
+	}
+	cmd := m.runWorkflowOperation("publish")
+	if cmd == nil {
+		t.Fatal("publish command was not started")
+	}
+	updated, _ := m.Update(cmd())
+	m = *updated.(*model)
+	if manager.publishCalls != 1 || manager.activeCalls != 1 || !m.workflowDraftDirty || !strings.Contains(m.status, "活跃版本读取也失败") {
+		t.Fatalf("failed publication was not reconciled safely: calls=%d/%d dirty=%t status=%q", manager.publishCalls, manager.activeCalls, m.workflowDraftDirty, m.status)
+	}
+}
+
 func TestWorkflowPageSeparatesActiveAndSessionBoundVersions(t *testing.T) {
 	activeRaw, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
 	if err != nil {

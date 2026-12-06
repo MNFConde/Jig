@@ -29,6 +29,18 @@ type testBackend struct {
 	readCursor       int64
 	readCalls        int
 	readErr          error
+	confirmID        string
+	confirmRevision  int64
+	confirmAction    string
+	confirmResult    []byte
+	confirmErr       error
+	retryID          string
+	retryRevision    int64
+	retryAction      string
+	retryErr         error
+	failureID        string
+	failureResult    session.Failure
+	failureErr       error
 }
 
 type failingRuntimeSettingsBackend struct {
@@ -59,14 +71,18 @@ func (b *testBackend) Advance(_ context.Context, id string, revision int64) (ses
 	b.advancedID, b.advancedRevision = id, revision
 	return session.Session{ID: id, Revision: revision + 1, Status: "paused"}, nil
 }
-func (b *testBackend) Confirm(context.Context, string, int64, string, []byte) (session.Session, error) {
-	return session.Session{}, nil
+func (b *testBackend) Confirm(_ context.Context, id string, revision int64, action string, result []byte) (session.Session, error) {
+	b.confirmID, b.confirmRevision, b.confirmAction = id, revision, action
+	b.confirmResult = append([]byte(nil), result...)
+	return session.Session{ID: id, Revision: revision + 1, Status: "paused"}, b.confirmErr
 }
-func (b *testBackend) Retry(context.Context, string, int64, string) (session.Session, error) {
-	return session.Session{}, nil
+func (b *testBackend) Retry(_ context.Context, id string, revision int64, action string) (session.Session, error) {
+	b.retryID, b.retryRevision, b.retryAction = id, revision, action
+	return session.Session{ID: id, Revision: revision + 1, Status: "paused"}, b.retryErr
 }
-func (b *testBackend) Failure(context.Context, string) (session.Failure, error) {
-	return session.Failure{}, nil
+func (b *testBackend) Failure(_ context.Context, id string) (session.Failure, error) {
+	b.failureID = id
+	return b.failureResult, b.failureErr
 }
 func (b *testBackend) ReadEventBatch(context.Context, string, int64) (session.Session, []session.Event, int64, error) {
 	b.readCalls++
@@ -136,6 +152,20 @@ func TestTUIShowsLiveOutputAndCurrentStep(t *testing.T) {
 	}
 	if m.cursor != 1 {
 		t.Fatalf("transient output advanced persistent cursor to %d", m.cursor)
+	}
+}
+
+func TestNextStreamReturnsItemsAndSignalsClosedSubscriptions(t *testing.T) {
+	items := make(chan StreamItem, 1)
+	items <- StreamItem{Ready: true}
+	item, ok := nextStream(items, "session-stream", 9)().(streamMsg)
+	if !ok || item.sessionID != "session-stream" || item.generation != 9 || !item.item.Ready {
+		t.Fatalf("stream item message = %#v", item)
+	}
+	close(items)
+	closed, ok := nextStream(items, "session-stream", 10)().(streamClosedMsg)
+	if !ok || closed.sessionID != "session-stream" || closed.generation != 10 {
+		t.Fatalf("closed stream message = %#v", closed)
 	}
 }
 
@@ -505,9 +535,121 @@ func TestSessionsAndSwitchCommandsKeepTheirBackendBehavior(t *testing.T) {
 	if switchCmd == nil || m.page != pageSessions || !m.loading {
 		t.Fatalf("/switch page=%v command=%t loading=%t", m.page, switchCmd != nil, m.loading)
 	}
-	loaded := switchCmd().(loadedMsg)
+	if !m.input.Focused() {
+		t.Fatal("switching sessions did not restore input focus")
+	}
+	loaded := sessionLoadMessage(switchCmd)
 	if backend.statusID != "target-session" || loaded.state.ID != "target-session" {
 		t.Fatalf("/switch requested %q and loaded %+v", backend.statusID, loaded.state)
+	}
+}
+
+func TestFailureQueryAndRecoveryCommandsUseDurableRevision(t *testing.T) {
+	backend := &testBackend{failureResult: session.Failure{
+		Session:  session.Session{ID: "session-recovery", Status: "pending_confirmation"},
+		Revision: 7,
+		Status:   "pending_confirmation",
+		Events:   []session.Event{{Seq: 13, Type: "action_pending_confirmation", NodeID: "build"}},
+		Actions:  []session.Action{{Key: "command:build", HasResult: false}},
+		Recovery: []string{"confirm", "retry"},
+	}}
+	m := model{
+		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
+		state:      session.Session{ID: "session-recovery", Revision: 7, Status: "pending_confirmation"},
+		generation: 3,
+	}
+	query := m.submit("/failure")
+	if query == nil {
+		t.Fatal("failure query returned no operation")
+	}
+	updated, _ := m.Update(query())
+	m = *updated.(*model)
+	if backend.failureID != "session-recovery" || !hasRecovery(m.recovery, "confirm") || !hasRecovery(m.recovery, "retry") || !strings.Contains(m.status, "revision 7") || !strings.Contains(strings.Join(m.log, "\n"), "action_pending_confirmation") {
+		t.Fatalf("failure details were not reflected: status=%q recovery=%v log=%v", m.status, m.recovery, m.log)
+	}
+	if hasRecovery(m.recovery, "unknown") {
+		t.Fatal("unknown recovery action was reported as available")
+	}
+
+	if cmd := m.submit(`/confirm command:build {broken}`); cmd != nil || !strings.Contains(m.status, "必须是合法 JSON") {
+		t.Fatalf("malformed confirmation status=%q command=%t", m.status, cmd != nil)
+	}
+	confirmed := m.submit(`/confirm command:build {"exit_code":0,"stdout":"ok"}`)
+	if confirmed == nil {
+		t.Fatal("valid confirmation returned no operation")
+	}
+	confirmation := confirmed().(actionMsg)
+	if backend.confirmID != "session-recovery" || backend.confirmRevision != 7 || backend.confirmAction != "command:build" || string(backend.confirmResult) != `{"exit_code":0,"stdout":"ok"}` || confirmation.state.Revision != 8 {
+		t.Fatalf("confirmation request=%+v result=%s msg=%+v", backend, backend.confirmResult, confirmation)
+	}
+	updated, _ = m.Update(confirmation)
+	m = *updated.(*model)
+	if m.inFlight || m.state.Revision != 8 {
+		t.Fatalf("confirmation completion state=%+v", m.state)
+	}
+
+	retry := m.submit("/retry")
+	if retry == nil {
+		t.Fatal("retry authorization returned no operation")
+	}
+	retried := retry().(actionMsg)
+	if backend.retryID != "session-recovery" || backend.retryRevision != 8 || backend.retryAction != "" || retried.state.Revision != 9 {
+		t.Fatalf("retry request=%+v msg=%+v", backend, retried)
+	}
+}
+
+func TestSubmitGuardsLoadingModelSelectionAndRuntimeSettings(t *testing.T) {
+	m := model{input: textinputModelForTest(), state: session.Session{ID: "session-a"}, loading: true}
+	if cmd := m.submit("task"); cmd != nil || !strings.Contains(m.status, "正在读取") {
+		t.Fatalf("loading guard status=%q command=%t", m.status, cmd != nil)
+	}
+	if cmd := m.submit("/help"); cmd != nil || m.page != pageHelp {
+		t.Fatalf("help was unavailable during load: page=%v command=%t", m.page, cmd != nil)
+	}
+
+	m = model{
+		input: textinputModelForTest(), newSession: true, demoAllowed: true,
+		definition: workflow.Definition{Model: &workflow.ModelConfig{Model: "bound-model"}},
+	}
+	if cmd := m.submit("blocked task"); cmd != nil || !strings.Contains(m.status, "/model 确认") {
+		t.Fatalf("model selection gate status=%q command=%t", m.status, cmd != nil)
+	}
+	m.submit("/model")
+	if !m.modelAllowed || !strings.Contains(m.status, "已确认") {
+		t.Fatalf("model confirmation state allowed=%t status=%q", m.modelAllowed, m.status)
+	}
+
+	m = model{input: textinputModelForTest(), newSession: true}
+	if cmd := m.submit("offline task"); cmd != nil || !strings.Contains(m.status, "/demo") {
+		t.Fatalf("offline selection gate status=%q command=%t", m.status, cmd != nil)
+	}
+	m.submit("/demo")
+	if !m.demoAllowed || !strings.Contains(m.status, "离线演示") {
+		t.Fatalf("offline demo choice allowed=%t status=%q", m.demoAllowed, m.status)
+	}
+
+	m = model{input: textinputModelForTest(), state: session.Session{ID: "s"}, runtimeSettingsBusy: true}
+	if cmd := m.submit("/new"); cmd != nil || !strings.Contains(m.status, "模型设置正在应用") {
+		t.Fatalf("new session during settings update status=%q command=%t", m.status, cmd != nil)
+	}
+}
+
+func TestSessionShortIDAmbiguityIsReportedBeforeOpening(t *testing.T) {
+	backend := &sessionListTestBackend{testBackend: &testBackend{}}
+	m := model{
+		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
+		sessions: []session.SessionSummary{{ID: "abcdef0011111111"}, {ID: "abcdef0022222222"}},
+	}
+	if cmd := m.submit("/switch ABCDEF00"); cmd != nil || !strings.Contains(m.status, "匹配多个") {
+		t.Fatalf("ambiguous short ID status=%q command=%t", m.status, cmd != nil)
+	}
+	cmd := m.submit("/switch abcdef001")
+	if cmd == nil {
+		t.Fatal("unique short ID did not open a session")
+	}
+	_ = sessionLoadMessage(cmd)
+	if backend.statusID != "abcdef0011111111" {
+		t.Fatalf("short ID resolved to %q", backend.statusID)
 	}
 }
 
@@ -541,7 +683,7 @@ func TestSessionListSearchPaginationAndKeyboardSelectionUseStableIDs(t *testing.
 	if open == nil {
 		t.Fatal("Enter did not open the selected session")
 	}
-	loaded := open().(loadedMsg)
+	loaded := sessionLoadMessage(open)
 	if backend.statusID != secondID || loaded.state.ID != secondID {
 		t.Fatalf("selected short ID did not resolve to stable ID: status=%q loaded=%+v", backend.statusID, loaded.state)
 	}
@@ -643,7 +785,7 @@ func TestSessionListAndHistoryQueriesCanBeRetriedAfterErrors(t *testing.T) {
 	m.state = session.Session{ID: "session-history", Status: "paused"}
 	m.newSession = false
 	history := m.submit("/history")
-	loaded := history().(loadedMsg)
+	loaded := sessionLoadMessage(history)
 	updated, _ = m.Update(loaded)
 	m = *updated.(*model)
 	if !strings.Contains(m.status, "event query failed") {
@@ -651,7 +793,7 @@ func TestSessionListAndHistoryQueriesCanBeRetriedAfterErrors(t *testing.T) {
 	}
 	backend.testBackend.readErr = nil
 	history = m.submit("/history")
-	loaded = history().(loadedMsg)
+	loaded = sessionLoadMessage(history)
 	if loaded.err != nil || loaded.state.ID != "session-history" {
 		t.Fatalf("history retry = %+v", loaded)
 	}
@@ -801,6 +943,24 @@ func TestSSETransientFramesDoNotAdvanceDurableCursor(t *testing.T) {
 }
 
 func textinputModelForTest() textinput.Model { return textinput.New() }
+
+func sessionLoadMessage(command tea.Cmd) loadedMsg {
+	message := command()
+	if loaded, ok := message.(loadedMsg); ok {
+		return loaded
+	}
+	if batch, ok := message.(tea.BatchMsg); ok {
+		for _, item := range batch {
+			if item == nil {
+				continue
+			}
+			if loaded, ok := item().(loadedMsg); ok {
+				return loaded
+			}
+		}
+	}
+	return loadedMsg{err: fmt.Errorf("session load command returned %T", message)}
+}
 
 var _ tea.Model = (*model)(nil)
 

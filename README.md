@@ -6,9 +6,11 @@ Jig 用可配置的工作流组织 Agent 的规划、执行、验证和收尾。
 
 ## 快速上手
 
-解压[发布包](docs/guide/README.md#支持范围与获取发布包)，在目标工作目录运行安装目录中的 `jig tui`（Windows 使用 `jig.exe tui`）。已有有效的 `JIG_MODEL` 和 `JIG_MODEL_BASE_URL` 会直接复用；否则界面引导配置 OpenAI 兼容服务，或按 `d` 选择明确标识的离线演示。输入任务并按 Enter 开始；暂停时再次按 Enter 继续。用 `/sessions` 查找本地会话，`/switch ID` 切换，Ctrl+C 退出。模型服务和凭据需要自行提供；默认数据库位于可执行文件旁，使用 `--db` 或 `JIG_DB` 可选择其他位置。
+解压[发布包](docs/guide/README.md#支持范围与获取发布包)，在目标工作目录运行安装目录中的 `jig tui`（Windows 使用 `jig.exe tui`）。已有有效的 `JIG_MODEL` 和 `JIG_MODEL_BASE_URL` 会直接复用；否则界面引导配置 OpenAI 兼容服务，或按 `d` 选择明确标识的离线演示。输入任务并按 Enter 开始；暂停时再次按 Enter 继续。用 `/sessions` 浏览会话、`/find QUERY` 查找、`/history` 查看历史，`/switch ID` 切换；Ctrl+C 退出。模型服务和凭据需要自行提供；默认数据库位于可执行文件旁，使用 `--db` 或 `JIG_DB` 可选择其他位置。
 
 阶段 8 的自动化验收在三平台原生候选包上使用 PTY/ConPTY 覆盖首次引导、离线演示、模型环境复用及暂停后重启恢复；模型端点使用本地模拟服务。真实模型服务任务和真实终端人工抽查列为阶段 9 后补验，详见[阶段 8 验证](docs/testing/phase8.md)。
+
+阶段 9 的 Linux PTY 自动验收覆盖本地与远程会话、历史、工作流编辑/校验/发布、版本隔离、编辑器关闭和断线恢复；三平台候选包的同一脚本已接入原生发布验收工作流。代理在真实 TTY 中的按键记录不等于人类人工终端抽查；该人工项及尚待原生 CI 运行的项目见[阶段 9 验证](docs/testing/phase9.md)。
 
 以下保留固定响应示例，适用于显式发布和验证工作流：
 
@@ -49,5 +51,7 @@ go build -o bin/jig ./cmd/jig
 ```
 
 `make check` 执行 Go 格式、vet、测试与网页检查；只检查一侧可用 `make check-go` 或 `make check-web`。`make check-coverage` 运行 Go 测试并统计业务包语句覆盖率；它不会统计测试中另行构建的 CLI 子进程。Linux 源码包可用 `make package` 构建。文档和验收证据见[文档地图](docs/README.md)，当前步骤见[执行清单](todo.todo)。
+
+2026-12-06 阶段 9 Linux 验收的 `make check-coverage` 结果为 **77.2%**，超过阶段目标 77.1%；`make check PNPM='corepack pnpm@11.25.0'` 完整通过。端到端场景和 TTY 记录见[阶段 9 验证](docs/testing/phase9.md#9-g-端到端验收与平台范围)。
 
 正式发布构建在 GitHub Actions 的 **Build and release** 工作流手动触发；三平台归档通过原生检查后发布到 [Releases](https://github.com/MNFConde/Jig/releases)。更新版本时先修改 CLI 的版本号，再选择要发布的提交手动运行该工作流；已有版本标签不会被覆盖。

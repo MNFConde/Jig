@@ -54,9 +54,9 @@ func (e *Editor) Handler() http.Handler {
 		}
 		api.ServeHTTP(w, r)
 	})
-	mux.HandleFunc("POST /api/v1/editor/leases", e.createLease)
-	mux.HandleFunc("POST /api/v1/editor/leases/{id}/heartbeat", e.heartbeat)
-	mux.HandleFunc("POST /api/v1/editor/leases/{id}/release", e.release)
+	mux.HandleFunc("/api/v1/editor/leases", e.createLease)
+	mux.HandleFunc("/api/v1/editor/leases/{id}/heartbeat", e.heartbeat)
+	mux.HandleFunc("/api/v1/editor/leases/{id}/release", e.release)
 	mux.HandleFunc("/", e.static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := validateLocalOrigin(r); err != nil {

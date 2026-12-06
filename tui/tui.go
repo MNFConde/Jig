@@ -268,7 +268,7 @@ func (m *model) openSession(id string) tea.Cmd {
 	m.inFlight = false
 	m.loading = true
 	m.status = "正在切换会话…"
-	return m.loadSession(id, false)
+	return tea.Batch(m.loadSession(id, false), m.input.Focus())
 }
 
 func (m *model) resolveSessionID(value string) string {

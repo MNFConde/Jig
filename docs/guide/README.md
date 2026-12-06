@@ -21,13 +21,15 @@ Jig 用工作流组织 Agent 的规划、步骤执行和验证，CLI 每次调�
 
 这些结果只覆盖所列系统与架构。从 [GitHub Releases](https://github.com/MNFConde/Jig/releases) 下载对应归档及 `SHA256SUMS.txt`；当前版本为 `v0.1.0`。需要从源码构建时见[开发检查](../../README.md#开发检查)。
 
+CLI 与交互 TUI 随上述三平台归档交付。本地会话和终端 JSON 工作流编辑适用于三平台；远程 TUI 可连接 Linux HTTP 服务并使用服务端会话列表、历史和版本化工作流。HTTP 服务和本地网页编辑器仅随 Linux 资源包交付；Windows/macOS 客户端及无浏览器环境通过终端命令编辑客户端 JSON 文件，再校验并发布。阶段 9 的 Linux 实际验收和三平台原生复核状态见[阶段 9 验证](../testing/phase9.md#9-g-端到端验收与平台范围)。
+
 下面示例从归档所在目录执行。若示例安装目录已有 Jig，请先停止使用该目录的进程，并改用新的安装目录；升级时先按[升级说明](#升级与常见问题)备份数据。快速上手使用确定性的固定响应 Agent，不需要模型服务，也不会执行外部命令；示例工作流从仓库下载，需能访问 GitHub。演示数据库位于临时目录，系统可能清理它。长期使用时为数据库和工作目录选择持久位置，并放在安装目录之外。
 
 ## 默认工作流快速上手
 
 进入目标工作目录后运行安装目录的 `jig tui`（Windows 使用 `jig.exe tui`）。首次无有效模型配置时，按 `r` 输入 OpenAI 兼容模型名、服务地址、凭据环境变量名和超时；凭据值预先放入该环境变量，不输入界面。按 `d` 则使用固定响应的离线演示，不是真实模型。也可预先设置 `JIG_MODEL`、`JIG_MODEL_BASE_URL` 和可选的 `JIG_API_KEY_ENV`；配置有效时直接复用。
 
-输入任务并按 Enter 开始；暂停后空输入 Enter 继续。`/sessions` 列出最近的本地会话，`/switch ID` 重新打开，`/new` 新建，`/help` 查看其他命令。远程模式尚无会话列表，需保存 ID。默认工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其自身定义运行。
+输入任务并按 Enter 开始；暂停后空输入 Enter 继续。`/sessions` 浏览本地或服务端会话，`/find QUERY` 跨页查找，`/history` 查看持久事件，`/switch ID` 重新打开，`/new` 新建，`/help` 查看其他命令。本地和远程均可使用这些查询；远程新会话的工作目录按 Linux 服务端路径解释。默认工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其自身定义运行。
 
 阶段 8 的首次配置、离线演示、有效模型环境复用、任务及暂停后重启恢复已用三平台原生候选包的 PTY/ConPTY 自动验收；模型端点为本地模拟服务。真实终端人工显示/中文/快捷键抽查及真实模型服务任务与故障恢复安排在阶段 9 后补验，范围和复跑证据见[阶段 8 验证](../testing/phase8.md)。
 
@@ -107,6 +109,8 @@ Windows PowerShell 使用：
 在 ready 状态输入普通文字并按 Enter 追加并推进；看到 `paused` 后空输入 Enter 或输入 `/continue`，最后应看到 `completed`。`/new` 新建会话，`/switch SESSION_ID` 切换已有会话，`/failure` 查看失败及恢复选项，`/help` 查看命令，Ctrl+C 退出。也可将 `--workdir` 换成 `--session SESSION_ID` 打开已有会话。
 
 界面显示会话、工作流版本、状态和只读流程图。模型生成期间的文本片段是临时显示，成功提交后的持久事件才是恢复依据。事件流断线后会按持久游标续接；如果推进请求断线，先查状态和事件，再决定下一步，界面不会盲目重发推进。
+
+工作流页可运行 `/workflow load PATH` 从客户端载入 JSON 草稿，`/workflow use active|session` 复制现有定义，`/workflow set model.FIELD JSON_VALUE` 或 `/workflow set nodes.NODE_ID.prompt JSON_STRING` 编辑字段，`/workflow validate` 校验，`/workflow publish` 发布。发布失败保留草稿；已有会话固定原版本，新会话使用发布时活跃版本。`/workflow save PATH` 以不覆盖方式保存草稿，`/workflow discard` 显式丢弃。
 
 ## 工作流与模型
 

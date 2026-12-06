@@ -82,6 +82,7 @@ jobs:
           python -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py
           python examples/phase5-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
           python examples/phase8-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
+          python examples/phase9-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
       - name: Recover a phase 2 session with the installed Linux package
         if: runner.os == 'Linux'
         run: |

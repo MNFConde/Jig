@@ -228,9 +228,22 @@ func TestCompressionSourcesAndNewProcessUseSummaryWithoutRepeatingActions(t *tes
 	if err != nil || compressed.Revision != appended.Revision+1 {
 		t.Fatalf("compress=%+v id=%q err=%v", compressed, summaryID, err)
 	}
-	sources, err := service.store.Sources(ctx, state.ID, summaryID)
-	if err != nil || len(sources) != 3 || sources[0].Text != "same user text" || sources[1].Text != "same user text" || sources[2].Text != "added while paused" || sources[0].Seq >= sources[1].Seq || sources[1].Seq >= sources[2].Seq {
-		t.Fatalf("sources=%+v err=%v", sources, err)
+	checkpoints, err := service.Checkpoints(ctx, state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentCheckpoint := 0
+	for _, checkpoint := range checkpoints {
+		if checkpoint.ID == compressed.CheckpointID && checkpoint.Current {
+			currentCheckpoint++
+		}
+	}
+	if len(checkpoints) < 2 || currentCheckpoint != 1 {
+		t.Fatalf("checkpoint history=%+v; expected one current checkpoint %s", checkpoints, compressed.CheckpointID)
+	}
+	queryState, sources, err := service.Sources(ctx, state.ID, summaryID)
+	if err != nil || queryState.ID != state.ID || queryState.Revision != compressed.Revision || len(sources) != 3 || sources[0].Text != "same user text" || sources[1].Text != "same user text" || sources[2].Text != "added while paused" || sources[0].Seq >= sources[1].Seq || sources[1].Seq >= sources[2].Seq {
+		t.Fatalf("sources=%+v state=%+v err=%v", sources, queryState, err)
 	}
 	forked, err := service.Fork(ctx, compressed.ID, compressed.Revision, compressed.CheckpointID, t.TempDir())
 	if err != nil {
@@ -736,7 +749,11 @@ func generatedPlanWorkflow(t *testing.T) []byte {
 }
 
 func TestCommandProcessHelper(t *testing.T) {
-	if os.Getenv("JIG_COMMAND_HELPER") != "append" {
+	mode := os.Getenv("JIG_COMMAND_HELPER")
+	if mode == "exit" {
+		os.Exit(17)
+	}
+	if mode != "append" {
 		return
 	}
 	f, err := os.OpenFile("checks.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)

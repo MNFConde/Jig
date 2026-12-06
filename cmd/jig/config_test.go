@@ -81,6 +81,28 @@ func TestRuntimeConfigWiringKeepsServerAndClientScopesSafe(t *testing.T) {
 	}
 }
 
+func TestLocalTUISettingsUsesRedactedValuesAndSources(t *testing.T) {
+	resolved := config.Config{Values: map[string]config.Value{
+		"db":               {Value: "/work/state.db", Source: "--db"},
+		"workdir":          {Value: "/work/project", Source: "JIG_WORKDIR"},
+		"model":            {Value: "local-model", Source: "JIG_MODEL"},
+		"model-base-url":   {Value: "https://model.example/v1?token=private", Source: "--model-base-url"},
+		"model-timeout-ms": {Value: "30000", Source: "default"},
+		"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
+		"listen":           {Value: "127.0.0.1:8080", Source: "default"},
+	}}
+	settings := localTUISettings(resolved)
+	if settings.Scope != "本地进程" || !settings.Supported || settings.ReadOnly {
+		t.Fatalf("local settings metadata = %+v", settings)
+	}
+	if settings.Values["db"].Value != "/work/state.db" || settings.Values["db"].Source != "--db" || settings.Values["api-key-env"].Value != "JIG_MODEL_KEY" {
+		t.Fatalf("local settings omitted effective values or source: %+v", settings.Values)
+	}
+	if strings.Contains(settings.Values["model-base-url"].Value, "private") || !strings.Contains(settings.Values["model-base-url"].Value, "redacted") {
+		t.Fatalf("query credential was not redacted: %+v", settings.Values["model-base-url"])
+	}
+}
+
 func TestDefaultWorkflowCLI(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "state.db")
 	var out, stderr bytes.Buffer

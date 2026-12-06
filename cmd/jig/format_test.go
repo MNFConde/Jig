@@ -74,6 +74,39 @@ func TestExplicitEditorAssetsRequireIndex(t *testing.T) {
 	}
 }
 
+func TestResolveEditorAssetsFindsWorkingDirectoryBuildAndReportsMissing(t *testing.T) {
+	root := t.TempDir()
+	assets := filepath.Join(root, "web", "dist")
+	if err := os.MkdirAll(assets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assets, "index.html"), []byte("editor"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(previous) }()
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveEditorAssets("")
+	if err != nil || got != assets {
+		t.Fatalf("working-directory assets = %q, %v; want %q", got, err, assets)
+	}
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(empty); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveEditorAssets(""); err == nil || !strings.Contains(err.Error(), "editor assets not found") {
+		t.Fatalf("missing build error = %v", err)
+	}
+}
+
 func TestWriteResponseJSONL(t *testing.T) {
 	events := []session.Event{{Type: "first", Seq: 1}, {Type: "second", Seq: 2}}
 	var out bytes.Buffer

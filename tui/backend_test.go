@@ -232,6 +232,42 @@ func TestLocalRuntimeModelChangeIsValidatedAndOnlyBindsNewSessions(t *testing.T)
 	}
 }
 
+func TestLocalBackendExposesSessionPageHistoryAndRecoveryFailures(t *testing.T) {
+	ctx := context.Background()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	backend := NewLocalBackend(service, RuntimeSettings{}, nil)
+	created, err := backend.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := backend.Append(ctx, created.ID, created.Revision, "保留本地历史")
+	if err != nil || state.Revision <= created.Revision {
+		t.Fatalf("append state=%+v err=%v", state, err)
+	}
+	page, err := backend.ListSessions(ctx, 1, "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != created.ID {
+		t.Fatalf("session page=%+v err=%v", page, err)
+	}
+	pageState, events, cursor, err := backend.ReadEventPage(ctx, created.ID, 0, 20)
+	if err != nil || pageState.ID != created.ID || len(events) == 0 || cursor != events[len(events)-1].Seq {
+		t.Fatalf("event page state=%+v events=%+v cursor=%d err=%v", pageState, events, cursor, err)
+	}
+	failure, err := backend.Failure(ctx, created.ID)
+	if err != nil || failure.Session.ID != created.ID || failure.Status != state.Status {
+		t.Fatalf("failure view=%+v err=%v", failure, err)
+	}
+	if _, err := backend.Confirm(ctx, created.ID, state.Revision, "command:test", []byte(`{"exit_code":0}`)); !errors.Is(err, session.ErrInvalid) {
+		t.Fatalf("confirm without a pending failure = %v, want invalid", err)
+	}
+	if _, err := backend.Retry(ctx, created.ID, state.Revision, "command:test"); !errors.Is(err, session.ErrInvalid) {
+		t.Fatalf("retry without a recoverable failure = %v, want invalid", err)
+	}
+}
+
 func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 	const sessionID = "session-a"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +555,25 @@ func TestHTTPBackendSubscribeResumesFromDurableCursorAndForwardsTransientFrames(
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("stream did not close after cancellation")
+	}
+}
+
+func TestReadSSEIgnoresTransientEventIDsWhenAdvancingDurableCursor(t *testing.T) {
+	backend := &HTTPBackend{}
+	body := strings.NewReader(
+		"id: 7\nevent: paused\ndata: {\"seq\":7,\"session_id\":\"s\",\"type\":\"paused\"}\n\n" +
+			"id: 99\nevent: transient\ndata: {\"kind\":\"output_delta\",\"operation_id\":\"op\",\"text\":\"live\"}\n\n" +
+			"id: 8\nevent: completed\ndata: {\"seq\":8,\"session_id\":\"s\",\"type\":\"completed\"}\n\n",
+	)
+	items := make(chan StreamItem, 3)
+	cursor := backend.readSSE(context.Background(), body, 6, items)
+	close(items)
+	if cursor != 8 {
+		t.Fatalf("durable cursor=%d, want 8; transient ID must not advance it", cursor)
+	}
+	got := []StreamItem{<-items, <-items, <-items}
+	if got[0].Event == nil || got[0].Event.Seq != 7 || got[1].Output == nil || got[1].Output.Text != "live" || got[2].Event == nil || got[2].Event.Seq != 8 {
+		t.Fatalf("SSE items = %+v", got)
 	}
 }
 

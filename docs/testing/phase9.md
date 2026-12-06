@@ -64,3 +64,13 @@ Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd
 会话信息显示状态、绑定快照中的模型名和服务地址、超时与凭据环境变量名。当前可据已提交的 `plan`、`split`、`phase` 事件显示执行阶段计数；底层模型实际请求次数和延迟尚未采集，界面标明不可用。没有可靠来源的输入/输出 token 用量明确显示“未知”，不显示零或估算值。
 
 Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd64`：`go test ./tui ./web ./core ./cmd/jig`、`go test ./tests -run TestProductionPackageDependencies -count=1`、`go test -race ./core ./tui` 和 README 对应 `make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。覆盖本地配置来源和白名单、远程只读与旧服务不支持、配置校验失败保留和刷新恢复、环境变量凭据值不泄露、新旧会话快照隔离、并发创建时快照完整、会话模型/计数与 token 未知展示。`make check-coverage` 通过，整体覆盖率为 **75.1%**；相对 9-E 记录的 74.7% 中期值提升 0.4 个百分点。阶段 9 目标仍为至少 **77.1%**，留待 9-G 完成完整验收。
+
+## 9-G 端到端验收与平台范围
+
+2026-12-06 完成 9.10 自动化验收及 9.11 文档和本地检查部分。新增 [phase9-pty-e2e.py](../../examples/phase9-pty-e2e.py)，将同一 PTY/ConPTY 驱动接入原生发布验收矩阵。Linux 本机完整运行通过，覆盖首次启动复用模型环境、中文任务、暂停后重启恢复、会话列表/查找/历史；本地与远程工作流草稿载入和编辑、校验失败保留、发布、旧会话版本固定及新会话采用新版本；远程连接断线后从最后持久游标续接；编辑器 lease 释放后的活跃版本刷新及 TUI 未保存草稿保留。模型请求由本地模拟 OpenAI-compatible 服务处理；这组自动验收不代表真实模型服务体验。
+
+代理另在 Linux 真实 TTY 手动发送按键，终端尺寸为 50 列 × 10 行：检查首页/分区导航、无草稿提示、无效字段诊断、草稿校验通过、设置刷新、显式丢弃草稿和退出。TTY 使用了不可达的本地模型 URL，期间没有发起模型请求。这是代理驱动的终端检查，不是人类实际使用者的人工抽查；因此 9.10 与 9.11 继续未勾，必须完成真实终端人类复核后再勾选。该项不依赖真实模型服务。阶段 8 遗留的真实模型与三平台人工体验补验仍依[执行清单](../../todo.todo)留在阶段 9 后。网页 lease 自动用例通过 HTTP 创建、发布和释放 lease 覆盖关闭生命周期，没有把它描述成真实浏览器人工复核。
+
+产品支持范围为 Linux amd64、Windows amd64、macOS arm64 候选包所列目标（具体归档架构见[用户手册](../guide/README.md#支持范围与获取发布包)）：三平台 CLI/TUI 支持本地会话、历史、终端 JSON 工作流编辑及远程 TUI 客户端；HTTP 服务和本地网页编辑器只随 Linux 包交付，远程 HTTP 服务也按 Linux 服务端路径工作。Windows/macOS 和无浏览器场景通过客户端终端 JSON 文件编辑、校验和发布。阶段 9 原生三平台 CI 已接入新的 PTY/ConPTY 场景，但本地记录不冒充该 CI 已运行；三平台原生 CI 与独立阶段审查由主代理另行派发。
+
+本机环境为 Linux amd64、Go `1.27.4`。用当前代码构建后执行 `python3 examples/phase9-pty-e2e.py --binary /tmp/jig-stage9-installed-current/jig` 通过；远程场景启动真实本地 HTTP 服务并经代理断流。新增行为测试覆盖确认/重试、命令失败诊断、HTTP lease 错误恢复、编辑器资源发现/静态回退、LocalBackend 会话分页和事件历史。`make check-coverage` 通过，业务包语句覆盖率为 **77.2%**，达到 9-A 的 77.1% 阶段目标。`make check PNPM='corepack pnpm@11.25.0'` 在 Linux 本地文件系统 worktree 上完整通过（格式、vet、全量 Go 测试、TypeScript 检查及 Vite 构建）；原 `/d` 共享挂载不支持 pnpm 所需的 symlink，故检查在相同代码的本地文件系统副本执行。

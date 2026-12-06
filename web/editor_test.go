@@ -74,6 +74,29 @@ func TestEditorLeaseLifecycleAndOrigin(t *testing.T) {
 	}
 }
 
+func TestEditorHeartbeatRejectsExpiredMissingAndMalformedLeases(t *testing.T) {
+	editor := NewEditor(nil, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("editor")}})
+	handler := editor.Handler()
+	const host = "127.0.0.1:9002"
+	const origin = "http://127.0.0.1:9002"
+
+	if got := editorRequest(handler, http.MethodGet, "/api/v1/editor/leases/missing/heartbeat", host, origin, "application/json", "{}"); got.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET heartbeat status = %d", got.Code)
+	}
+	if got := editorRequest(handler, http.MethodPost, "/api/v1/editor/leases/missing/heartbeat", host, origin, "application/json", `{"unexpected":true}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("malformed heartbeat body status = %d", got.Code)
+	}
+	if got := editorRequest(handler, http.MethodPost, "/api/v1/editor/leases/missing/heartbeat", host, origin, "application/json", "{}"); got.Code != http.StatusNotFound {
+		t.Fatalf("missing heartbeat lease status = %d", got.Code)
+	}
+	editor.leases.mu.Lock()
+	editor.leases.active["expired"] = time.Now().Add(-leaseTTL - time.Second)
+	editor.leases.mu.Unlock()
+	if got := editorRequest(handler, http.MethodPost, "/api/v1/editor/leases/expired/heartbeat", host, origin, "application/json", "{}"); got.Code != http.StatusNotFound {
+		t.Fatalf("expired heartbeat lease status = %d", got.Code)
+	}
+}
+
 func TestEditorReleaseClosesAfterGraceAndNewLeaseCancels(t *testing.T) {
 	leases := newEditorLeases()
 	now := time.Now()
@@ -217,5 +240,17 @@ func TestEditorStaticPathsStayWithinAssets(t *testing.T) {
 	}
 	if got := editorRequest(handler, http.MethodGet, "/../secret", "localhost:8080", "http://localhost:8080", "", ""); got.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("traversal path response = %d %q", got.Code, got.Body.String())
+	}
+	if got := editorRequest(handler, http.MethodGet, "/workflow/custom", "localhost:8080", "http://localhost:8080", "", ""); got.Code != http.StatusOK || got.Body.String() != "shell" {
+		t.Fatalf("extensionless app route response = %d %q", got.Code, got.Body.String())
+	}
+	if got := editorRequest(handler, http.MethodGet, "/assets/missing.js", "localhost:8080", "http://localhost:8080", "", ""); got.Code != http.StatusNotFound {
+		t.Fatalf("missing asset response = %d", got.Code)
+	}
+	if got := editorRequest(handler, http.MethodPost, "/assets/app.js", "localhost:8080", "http://localhost:8080", "", ""); got.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST asset response = %d", got.Code)
+	}
+	if got := editorRequest(handler, http.MethodHead, "/assets/app.js", "localhost:8080", "http://localhost:8080", "", ""); got.Code != http.StatusOK {
+		t.Fatalf("HEAD asset response = %d", got.Code)
 	}
 }

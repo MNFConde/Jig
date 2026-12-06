@@ -239,6 +239,125 @@ func TestWorkflowSnapshotUsesSessionPinnedVersion(t *testing.T) {
 	}
 }
 
+func TestRemoteSessionMutationAndRecoveryRoutes(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	database := filepath.Join(root, "state.db")
+	service, err := core.Open(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "quickstart.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishWorkflow(ctx, definition); err != nil {
+		t.Fatal(err)
+	}
+	defaultWorkDir := filepath.Join(root, "server-default-work")
+	if err := os.Mkdir(defaultWorkDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithWorkDir(service, defaultWorkDir)
+	request := func(method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var payload io.Reader
+		if body != "" {
+			payload = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, payload)
+		req.Host = "127.0.0.1"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	if response := request(http.MethodGet, "/healthz", ""); response.Code != http.StatusOK {
+		t.Fatalf("health status=%d body=%s", response.Code, response.Body)
+	}
+	if response := request(http.MethodPost, "/api/v1/workflows/validate", string(definition)); response.Code != http.StatusOK {
+		t.Fatalf("workflow validation status=%d body=%s", response.Code, response.Body)
+	}
+	if response := request(http.MethodPost, "/api/v1/workflows/publish", string(definition)); response.Code != http.StatusOK {
+		t.Fatalf("workflow publication status=%d body=%s", response.Code, response.Body)
+	}
+
+	created := request(http.MethodPost, "/api/v1/sessions", `{}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("default workdir creation status=%d body=%s", created.Code, created.Body)
+	}
+	var createdState session.Session
+	if err := json.Unmarshal(created.Body.Bytes(), &createdState); err != nil || createdState.ID == "" {
+		t.Fatalf("create response=%+v err=%v", createdState, err)
+	}
+	status := request(http.MethodGet, "/api/v1/sessions/"+createdState.ID, "")
+	if status.Code != http.StatusOK {
+		t.Fatalf("status route=%d body=%s", status.Code, status.Body)
+	}
+	message := request(http.MethodPost, "/api/v1/sessions/"+createdState.ID+"/messages", `{"revision":0,"text":"remote request"}`)
+	if message.Code != http.StatusOK {
+		t.Fatalf("message route=%d body=%s", message.Code, message.Body)
+	}
+	step := request(http.MethodPost, "/api/v1/sessions/"+createdState.ID+"/step", `{"revision":1}`)
+	if step.Code != http.StatusOK {
+		t.Fatalf("step route=%d body=%s", step.Code, step.Body)
+	}
+
+	store, err := session.Open(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	createPending := func(workDir, action string) session.Session {
+		t.Helper()
+		if err := os.Mkdir(workDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		state, err := service.Create(ctx, workDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance, err := store.Claim(ctx, state.ID, state.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := advance.Action(ctx, action); err != nil {
+			_ = advance.Close()
+			t.Fatal(err)
+		}
+		pending, err := advance.Commit(ctx, "pending_confirmation", nil, []session.Event{{Type: "action_pending_confirmation", NodeID: action, Step: 1}})
+		_ = advance.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	confirmPending := createPending(filepath.Join(root, "confirm-work"), "command:confirm")
+	failure := request(http.MethodGet, "/api/v1/sessions/"+confirmPending.ID+"/failure", "")
+	if failure.Code != http.StatusOK || !strings.Contains(failure.Body.String(), "pending_confirmation") {
+		t.Fatalf("failure details status=%d body=%s", failure.Code, failure.Body)
+	}
+	confirmBody := `{"revision":1,"action":"command:confirm","result":{"exit_code":0,"stdout":"verified","stderr":"","stdout_truncated":false,"stderr_truncated":false}}`
+	confirmed := request(http.MethodPost, "/api/v1/sessions/"+confirmPending.ID+"/confirm", confirmBody)
+	if confirmed.Code != http.StatusOK || !strings.Contains(confirmed.Body.String(), `"status":"ready"`) {
+		t.Fatalf("confirm status=%d body=%s", confirmed.Code, confirmed.Body)
+	}
+	duplicate := request(http.MethodPost, "/api/v1/sessions/"+confirmPending.ID+"/confirm", confirmBody)
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate confirm status=%d body=%s", duplicate.Code, duplicate.Body)
+	}
+
+	retryWorkDir := filepath.Join(root, "retry-work")
+	retryPending := createPending(retryWorkDir, "command:retry")
+	retried := request(http.MethodPost, "/api/v1/sessions/"+retryPending.ID+"/retry", `{"revision":1,"action":"command:retry"}`)
+	if retried.Code != http.StatusOK || !strings.Contains(retried.Body.String(), `"status":"ready"`) {
+		t.Fatalf("retry status=%d body=%s", retried.Code, retried.Body)
+	}
+}
+
 func TestActiveWorkflowReturnsCurrentDefinitionAndVersion(t *testing.T) {
 	svc, handler := testAPI(t)
 	request := func() struct {
