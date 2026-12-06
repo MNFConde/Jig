@@ -27,6 +27,7 @@ type testBackend struct {
 	readEvents       []session.Event
 	readCursor       int64
 	readCalls        int
+	readErr          error
 }
 
 func (b *testBackend) Create(context.Context, string) (session.Session, error) {
@@ -55,7 +56,7 @@ func (b *testBackend) Failure(context.Context, string) (session.Failure, error) 
 }
 func (b *testBackend) ReadEventBatch(context.Context, string, int64) (session.Session, []session.Event, int64, error) {
 	b.readCalls++
-	return b.readState, b.readEvents, b.readCursor, nil
+	return b.readState, b.readEvents, b.readCursor, b.readErr
 }
 func (b *testBackend) Workflow(context.Context, string) (workflow.Definition, error) {
 	return workflow.Definition{}, nil
@@ -66,11 +67,37 @@ func (b *testBackend) Subscribe(context.Context, string, int64) (<-chan StreamIt
 
 type sessionListTestBackend struct {
 	*testBackend
-	sessions []session.Session
+	sessions []session.SessionSummary
+	pages    map[string]session.SessionPage
+	cursors  []string
+	listErr  error
 }
 
-func (b *sessionListTestBackend) RecentSessions(context.Context) ([]session.Session, error) {
-	return b.sessions, nil
+type eventPageTestBackend struct {
+	*testBackend
+	pages   map[int64][]session.Event
+	cursors []int64
+}
+
+func (b *eventPageTestBackend) ReadEventPage(_ context.Context, id string, after int64, _ int) (session.Session, []session.Event, int64, error) {
+	b.cursors = append(b.cursors, after)
+	events := b.pages[after]
+	next := after
+	if len(events) > 0 {
+		next = events[len(events)-1].Seq
+	}
+	return session.Session{ID: id, Revision: 3, Status: "paused"}, events, next, nil
+}
+
+func (b *sessionListTestBackend) ListSessions(_ context.Context, _ int, cursor string) (session.SessionPage, error) {
+	b.cursors = append(b.cursors, cursor)
+	if b.listErr != nil {
+		return session.SessionPage{}, b.listErr
+	}
+	if page, ok := b.pages[cursor]; ok {
+		return page, nil
+	}
+	return session.SessionPage{Items: b.sessions}, nil
 }
 
 func TestTUIShowsLiveOutputAndCurrentStep(t *testing.T) {
@@ -243,17 +270,17 @@ func TestLeftArrowStillMovesTheTextInputCursor(t *testing.T) {
 func TestSessionsAndSwitchCommandsKeepTheirBackendBehavior(t *testing.T) {
 	backend := &sessionListTestBackend{
 		testBackend: &testBackend{},
-		sessions:    []session.Session{{ID: "recent-session", Status: "paused", WorkDir: "/project"}},
+		sessions:    []session.SessionSummary{{ID: "recent1", Status: "paused", WorkDir: "/project", WorkflowVersion: "workflow-v1"}},
 	}
-	m := model{ctx: context.Background(), backend: backend, state: session.Session{ID: "current", Status: "ready"}}
+	m := model{ctx: context.Background(), backend: backend, state: session.Session{ID: "current", Status: "ready"}, input: textinputModelForTest(), width: 100, height: 30}
 	listCmd := m.submit("/sessions")
 	if listCmd == nil || m.page != pageSessions {
 		t.Fatalf("/sessions page=%v command=%t", m.page, listCmd != nil)
 	}
 	listMsg := listCmd().(sessionsMsg)
 	m.Update(listMsg)
-	if !strings.Contains(strings.Join(m.log, "\n"), "recent-session · paused · /project") {
-		t.Fatalf("/sessions did not show the backend result: %v", m.log)
+	if view := m.View(); !strings.Contains(view, "recent1") || !strings.Contains(view, "本地路径: /project") {
+		t.Fatalf("/sessions did not show a selectable local summary: %s", view)
 	}
 
 	switchCmd := m.submit("/switch target-session")
@@ -263,6 +290,152 @@ func TestSessionsAndSwitchCommandsKeepTheirBackendBehavior(t *testing.T) {
 	loaded := switchCmd().(loadedMsg)
 	if backend.statusID != "target-session" || loaded.state.ID != "target-session" {
 		t.Fatalf("/switch requested %q and loaded %+v", backend.statusID, loaded.state)
+	}
+}
+
+func TestSessionListSearchPaginationAndKeyboardSelectionUseStableIDs(t *testing.T) {
+	firstID := strings.Repeat("1", 32)
+	secondID := strings.Repeat("2", 32)
+	thirdID := strings.Repeat("3", 32)
+	backend := &sessionListTestBackend{
+		testBackend: &testBackend{},
+		pages: map[string]session.SessionPage{
+			"": {Items: []session.SessionSummary{
+				{ID: firstID, Status: "ready", WorkDir: "/work/one", WorkflowVersion: "v1"},
+				{ID: secondID, Status: "paused", WorkDir: "/work/two", WorkflowVersion: "v1"},
+			}, NextCursor: "opaque-page-2"},
+			"opaque-page-2": {Items: []session.SessionSummary{{ID: thirdID, Status: "failed", WorkDir: "/remote/terminal", WorkflowVersion: "v2"}}},
+		},
+	}
+	m := model{ctx: context.Background(), backend: backend, input: textinputModelForTest(), state: session.Session{ID: "old", Status: "ready"}}
+	list := m.submit("/sessions")
+	m.Update(list().(tea.Msg))
+	if len(m.sessions) != 2 || m.sessionNext != "opaque-page-2" {
+		t.Fatalf("first session page = %+v next=%q", m.sessions, m.sessionNext)
+	}
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = *updated.(*model)
+	if m.sessionIndex != 1 {
+		t.Fatalf("selected index=%d, want second row", m.sessionIndex)
+	}
+	updated, open := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = *updated.(*model)
+	if open == nil {
+		t.Fatal("Enter did not open the selected session")
+	}
+	loaded := open().(loadedMsg)
+	if backend.statusID != secondID || loaded.state.ID != secondID {
+		t.Fatalf("selected short ID did not resolve to stable ID: status=%q loaded=%+v", backend.statusID, loaded.state)
+	}
+
+	m = model{ctx: context.Background(), backend: backend, input: textinputModelForTest()}
+	list = m.submit("/sessions")
+	m.Update(list().(tea.Msg))
+	next := m.submit("/sessions next")
+	m.Update(next().(tea.Msg))
+	if len(m.sessions) != 1 || m.sessions[0].ID != thirdID || len(m.sessionPages) != 2 || backend.cursors[len(backend.cursors)-1] != "opaque-page-2" {
+		t.Fatalf("next page = %+v pages=%v cursors=%v", m.sessions, m.sessionPages, backend.cursors)
+	}
+	prev := m.submit("/sessions prev")
+	m.Update(prev().(tea.Msg))
+	if len(m.sessions) != 2 || m.sessions[0].ID != firstID || len(m.sessionPages) != 1 {
+		t.Fatalf("previous page = %+v pages=%v", m.sessions, m.sessionPages)
+	}
+	find := m.submit("/find terminal")
+	m.Update(find().(tea.Msg))
+	if len(m.sessions) != 1 || m.sessions[0].ID != thirdID || m.sessionIndex != 0 {
+		t.Fatalf("find did not locate summary across pages: %+v index=%d", m.sessions, m.sessionIndex)
+	}
+}
+
+func TestRemoteSessionSummaryLabelsServerPathAndUnknownTime(t *testing.T) {
+	m := model{
+		backend: &HTTPBackend{},
+		page:    pageSessions,
+		width:   100,
+		height:  30,
+		sessions: []session.SessionSummary{{
+			ID: strings.Repeat("a", 32), Status: "paused", WorkDir: "/server/work", WorkflowVersion: "v1",
+		}},
+		input: textinputModelForTest(),
+	}
+	m.syncViewport()
+	view := m.View()
+	if !strings.Contains(view, "服务端路径: /server/work") || !strings.Contains(view, "更新 未知") || !strings.Contains(view, "aaaaaaaa") {
+		t.Fatalf("remote session summary mislabeled path or time: %s", view)
+	}
+}
+
+func TestSessionDetailsExposeAvailableRecoveryAndDurableEventSequence(t *testing.T) {
+	m := model{page: pageSessions, state: session.Session{ID: "s", Status: "pending_confirmation"}, recovery: []string{"confirm", "retry"}, input: textinputModelForTest()}
+	if !strings.Contains(strings.Join(m.pageContent(), "\n"), "/confirm") || !strings.Contains(strings.Join(m.pageContent(), "\n"), "/retry") {
+		t.Fatalf("pending confirmation page lacks recovery options: %v", m.pageContent())
+	}
+	event := session.Event{Seq: 17, Type: "message", Data: []byte(`{"text":"persisted"}`)}
+	if got := renderEvent(event); !strings.Contains(got, "[17]") || !strings.Contains(got, "persisted") {
+		t.Fatalf("durable event history lacks sequence or message: %q", got)
+	}
+}
+
+func TestTUILoadsDurableHistoryThroughEventPagesBeforeSubscribing(t *testing.T) {
+	firstPage := make([]session.Event, 100)
+	for index := range firstPage {
+		firstPage[index] = session.Event{Seq: int64(index + 1), Type: "step_completed"}
+	}
+	backend := &eventPageTestBackend{
+		testBackend: &testBackend{},
+		pages: map[int64][]session.Event{
+			0:   firstPage,
+			100: {{Seq: 101, Type: "message"}, {Seq: 102, Type: "paused"}},
+			102: {},
+		},
+	}
+	m := model{ctx: context.Background(), backend: backend}
+	loaded := m.loadSession("session-history", false)().(loadedMsg)
+	if loaded.err != nil || loaded.state.ID != "session-history" || loaded.cursor != 102 || len(loaded.events) != 102 {
+		t.Fatalf("paged history load = %+v", loaded)
+	}
+	if len(backend.cursors) != 2 || backend.cursors[0] != 0 || backend.cursors[1] != 100 {
+		t.Fatalf("event page cursors = %v", backend.cursors)
+	}
+}
+
+func TestSessionListAndHistoryQueriesCanBeRetriedAfterErrors(t *testing.T) {
+	backend := &sessionListTestBackend{
+		testBackend: &testBackend{},
+		sessions:    []session.SessionSummary{{ID: "recent1", Status: "ready"}},
+		listErr:     fmt.Errorf("temporary connection failure"),
+	}
+	m := model{ctx: context.Background(), backend: backend, input: textinputModelForTest(), width: 80, height: 24}
+	list := m.submit("/sessions")
+	updated, _ := m.Update(list().(tea.Msg))
+	m = *updated.(*model)
+	if !strings.Contains(m.status, "temporary connection failure") || len(m.sessions) != 0 {
+		t.Fatalf("list query error was hidden or treated as an empty result: status=%q sessions=%+v", m.status, m.sessions)
+	}
+	backend.listErr = nil
+	list = m.submit("/sessions")
+	updated, _ = m.Update(list().(tea.Msg))
+	m = *updated.(*model)
+	if len(m.sessions) != 1 || m.sessions[0].ID != "recent1" {
+		t.Fatalf("session list retry failed: %+v", m.sessions)
+	}
+
+	backend.testBackend.readErr = fmt.Errorf("event query failed")
+	m.state = session.Session{ID: "session-history", Status: "paused"}
+	m.newSession = false
+	history := m.submit("/history")
+	loaded := history().(loadedMsg)
+	updated, _ = m.Update(loaded)
+	m = *updated.(*model)
+	if !strings.Contains(m.status, "event query failed") {
+		t.Fatalf("history query error was hidden: %q", m.status)
+	}
+	backend.testBackend.readErr = nil
+	history = m.submit("/history")
+	loaded = history().(loadedMsg)
+	if loaded.err != nil || loaded.state.ID != "session-history" {
+		t.Fatalf("history retry = %+v", loaded)
 	}
 }
 

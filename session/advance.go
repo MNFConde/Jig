@@ -373,9 +373,9 @@ func (a *Advance) CommitWithContext(ctx context.Context, status string, checkpoi
 		return Session{}, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE sessions
-		SET revision = revision + 1, checkpoint_id = ?, status = ?, owner_token = ''
+		SET revision = revision + 1, checkpoint_id = ?, status = ?, owner_token = '', updated_at = ?
 		WHERE session_id = ? AND revision = ? AND checkpoint_id = ? AND owner_token = ?`,
-		checkpointID, status, a.base.ID, a.base.Revision, a.base.CheckpointID, a.token)
+		checkpointID, status, timestampNow(), a.base.ID, a.base.Revision, a.base.CheckpointID, a.token)
 	if err != nil {
 		return Session{}, databaseError("update session state", err)
 	}

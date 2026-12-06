@@ -80,6 +80,120 @@ func TestEventsReturnsBatchCursorAndSession(t *testing.T) {
 	}
 }
 
+func TestSessionsListReturnsCursorPagesAndSummaryMetadata(t *testing.T) {
+	svc, handler := testAPI(t)
+	ctx := context.Background()
+	created := make([]session.Session, 0, 5)
+	for range 5 {
+		state, err := svc.Create(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		created = append(created, state)
+	}
+	request := func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "127.0.0.1"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	type pageResult struct {
+		Items      []session.SessionSummary `json:"items"`
+		NextCursor string                   `json:"next_cursor"`
+	}
+	firstResponse := request("/api/v1/sessions?limit=2")
+	if firstResponse.Code != http.StatusOK {
+		t.Fatalf("first page status=%d body=%s", firstResponse.Code, firstResponse.Body)
+	}
+	var first pageResult
+	if err := json.Unmarshal(firstResponse.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Items) != 2 || first.NextCursor == "" || first.Items[0].ID != created[4].ID || first.Items[1].ID != created[3].ID {
+		t.Fatalf("first page = %+v", first)
+	}
+	if first.Items[0].UpdatedAt == nil || first.Items[0].WorkDir == "" || first.Items[0].WorkflowVersion != created[4].WorkflowVersion {
+		t.Fatalf("summary metadata = %+v", first.Items[0])
+	}
+	secondResponse := request("/api/v1/sessions?limit=2&cursor=" + first.NextCursor)
+	var second pageResult
+	if secondResponse.Code != http.StatusOK || json.Unmarshal(secondResponse.Body.Bytes(), &second) != nil {
+		t.Fatalf("second page status=%d body=%s", secondResponse.Code, secondResponse.Body)
+	}
+	if len(second.Items) != 2 || second.Items[0].ID != created[2].ID || second.Items[1].ID != created[1].ID || second.NextCursor == "" {
+		t.Fatalf("second page = %+v", second)
+	}
+	lastResponse := request("/api/v1/sessions?limit=2&cursor=" + second.NextCursor)
+	var last pageResult
+	if lastResponse.Code != http.StatusOK || json.Unmarshal(lastResponse.Body.Bytes(), &last) != nil {
+		t.Fatalf("last page status=%d body=%s", lastResponse.Code, lastResponse.Body)
+	}
+	if len(last.Items) != 1 || last.Items[0].ID != created[0].ID || last.NextCursor != "" {
+		t.Fatalf("last page = %+v", last)
+	}
+	for _, target := range []string{"/api/v1/sessions?limit=0", "/api/v1/sessions?limit=101", "/api/v1/sessions?cursor=bad"} {
+		response := request(target)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s status=%d body=%s", target, response.Code, response.Body)
+		}
+	}
+}
+
+func TestEventsOptionalLimitPaginatesAndKeepsDefaultBatch(t *testing.T) {
+	svc, handler := testAPI(t)
+	ctx := context.Background()
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"first", "second", "third"} {
+		state, err = svc.Append(ctx, state.ID, state.Revision, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(target string) (*httptest.ResponseRecorder, struct {
+		Events []session.Event `json:"events"`
+		Next   int64           `json:"next_cursor"`
+	}) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "127.0.0.1"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		var got struct {
+			Events []session.Event `json:"events"`
+			Next   int64           `json:"next_cursor"`
+		}
+		if response.Code == http.StatusOK {
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return response, got
+	}
+	first, firstPage := request("/api/v1/sessions/" + state.ID + "/events?after=0&limit=2")
+	if first.Code != http.StatusOK || len(firstPage.Events) != 2 || firstPage.Events[0].Seq != 1 || firstPage.Events[1].Seq != 2 || firstPage.Next != 2 {
+		t.Fatalf("first page status=%d events=%+v next=%d", first.Code, firstPage.Events, firstPage.Next)
+	}
+	second, secondPage := request("/api/v1/sessions/" + state.ID + "/events?after=2&limit=2")
+	if second.Code != http.StatusOK || len(secondPage.Events) != 2 || secondPage.Events[0].Seq != 3 || secondPage.Events[1].Seq != 4 || secondPage.Next != 4 {
+		t.Fatalf("second page status=%d events=%+v next=%d", second.Code, secondPage.Events, secondPage.Next)
+	}
+	unbounded, all := request("/api/v1/sessions/" + state.ID + "/events?after=0")
+	if unbounded.Code != http.StatusOK || len(all.Events) != 4 || all.Next != 4 {
+		t.Fatalf("default batch status=%d events=%+v next=%d", unbounded.Code, all.Events, all.Next)
+	}
+	for _, target := range []string{"/api/v1/sessions/" + state.ID + "/events?limit=0", "/api/v1/sessions/" + state.ID + "/events?limit=1001"} {
+		response, _ := request(target)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s status=%d body=%s", target, response.Code, response.Body)
+		}
+	}
+}
+
 func TestWorkflowSnapshotUsesSessionPinnedVersion(t *testing.T) {
 	svc, handler := testAPI(t)
 	state, err := svc.Create(context.Background(), t.TempDir())

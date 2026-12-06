@@ -42,8 +42,21 @@ type Backend interface {
 	Subscribe(context.Context, string, int64) (<-chan StreamItem, func())
 }
 
+// SessionLister is implemented by backends that can browse durable sessions.
+type SessionLister interface {
+	ListSessions(context.Context, int, string) (session.SessionPage, error)
+}
+
+// EventPager exposes bounded reads while keeping the legacy unbounded method.
+type EventPager interface {
+	ReadEventPage(context.Context, string, int64, int) (session.Session, []session.Event, int64, error)
+}
+
 type LocalBackend struct{ Service *core.Service }
 
+func (b LocalBackend) ListSessions(ctx context.Context, limit int, cursor string) (session.SessionPage, error) {
+	return b.Service.ListSessions(ctx, limit, cursor)
+}
 func (b LocalBackend) RecentSessions(ctx context.Context) ([]session.Session, error) {
 	return b.Service.RecentSessions(ctx)
 }
@@ -70,6 +83,9 @@ func (b LocalBackend) Failure(ctx context.Context, id string) (session.Failure, 
 }
 func (b LocalBackend) ReadEventBatch(ctx context.Context, id string, after int64) (session.Session, []session.Event, int64, error) {
 	return b.Service.ReadEventBatch(ctx, id, after)
+}
+func (b LocalBackend) ReadEventPage(ctx context.Context, id string, after int64, limit int) (session.Session, []session.Event, int64, error) {
+	return b.Service.ReadEventPage(ctx, id, after, limit)
 }
 func (b LocalBackend) Workflow(ctx context.Context, id string) (workflow.Definition, error) {
 	return b.Service.Workflow(ctx, id)
@@ -141,6 +157,8 @@ type HTTPBackend struct {
 	BaseURL string
 	Client  *http.Client
 }
+
+func (*HTTPBackend) Remote() bool { return true }
 
 func NewHTTPBackend(base string) (*HTTPBackend, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
@@ -214,6 +232,16 @@ func (b *HTTPBackend) Create(ctx context.Context, workDir string) (session.Sessi
 	err := b.request(ctx, http.MethodPost, "/api/v1/sessions", map[string]string{"workdir": workDir}, &result)
 	return result.session(), err
 }
+func (b *HTTPBackend) ListSessions(ctx context.Context, limit int, cursor string) (session.SessionPage, error) {
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	var result session.SessionPage
+	err := b.request(ctx, http.MethodGet, "/api/v1/sessions?"+query.Encode(), nil, &result)
+	return result, err
+}
 func (b *HTTPBackend) Status(ctx context.Context, id string) (session.Session, error) {
 	var result apiState
 	err := b.request(ctx, http.MethodGet, sessionPath(id), nil, &result)
@@ -261,6 +289,16 @@ func (b *HTTPBackend) ReadEventBatch(ctx context.Context, id string, after int64
 		NextCursor int64           `json:"next_cursor"`
 	}
 	err := b.request(ctx, http.MethodGet, sessionPath(id)+"/events?after="+strconv.FormatInt(after, 10), nil, &result)
+	return result.Session.session(), result.Events, result.NextCursor, err
+}
+func (b *HTTPBackend) ReadEventPage(ctx context.Context, id string, after int64, limit int) (session.Session, []session.Event, int64, error) {
+	var result struct {
+		Session    apiState        `json:"session"`
+		Events     []session.Event `json:"events"`
+		NextCursor int64           `json:"next_cursor"`
+	}
+	path := fmt.Sprintf("%s/events?after=%d&limit=%d", sessionPath(id), after, limit)
+	err := b.request(ctx, http.MethodGet, path, nil, &result)
 	return result.Session.session(), result.Events, result.NextCursor, err
 }
 func (b *HTTPBackend) Workflow(ctx context.Context, id string) (workflow.Definition, error) {

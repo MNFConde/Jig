@@ -117,7 +117,7 @@ func (s *Store) recoverAction(ctx context.Context, id string, revision int64, ke
 		return Session{}, err
 	}
 	updated.Status = recoveryStatus
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET status=?, owner_token='' WHERE session_id=? AND revision=?`, recoveryStatus, id, revision+1); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET status=?, owner_token='', updated_at=? WHERE session_id=? AND revision=?`, recoveryStatus, timestampNow(), id, revision+1); err != nil {
 		return Session{}, databaseError("set recovered session state", err)
 	}
 	eventData, _ := json.Marshal(struct {

@@ -258,7 +258,7 @@ func TestSchemaV3MigratesCheckpointHistory(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
+	if version != 7 {
 		t.Fatalf("schema version=%d", version)
 	}
 	var columns int

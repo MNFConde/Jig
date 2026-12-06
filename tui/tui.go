@@ -56,9 +56,13 @@ type streamClosedMsg struct {
 }
 
 type sessionsMsg struct {
-	sessions   []session.Session
-	err        error
-	generation uint64
+	page        session.SessionPage
+	err         error
+	generation  uint64
+	action      string
+	cursor      string
+	selectedID  string
+	pageCursors []string
 }
 
 type page int
@@ -105,6 +109,12 @@ type model struct {
 	previousPage page
 	navFocused   bool
 	navSelection int
+	sessions     []session.SessionSummary
+	sessionNext  string
+	sessionPages []string
+	sessionIndex int
+	sessionBusy  bool
+	recovery     []string
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -139,6 +149,7 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 		m.cancelWatch()
 		m.cancelWatch = nil
 	}
+	m.sessionBusy = false
 	m.generation++
 	generation := m.generation
 	return func() tea.Msg {
@@ -156,14 +167,130 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 		if err != nil {
 			return loadedMsg{generation: generation, state: state, err: err}
 		}
-		current, events, cursor, err := m.backend.ReadEventBatch(m.ctx, state.ID, 0)
-		if err != nil {
-			return loadedMsg{generation: generation, state: state, definition: definition, err: err}
+		var current session.Session
+		var events []session.Event
+		var cursor int64
+		if pager, ok := m.backend.(EventPager); ok {
+			for {
+				pageState, batch, next, pageErr := pager.ReadEventPage(m.ctx, state.ID, cursor, 100)
+				if pageErr != nil {
+					return loadedMsg{generation: generation, state: state, definition: definition, err: pageErr}
+				}
+				current = pageState
+				events = append(events, batch...)
+				if len(batch) < 100 {
+					cursor = next
+					break
+				}
+				if next <= cursor {
+					return loadedMsg{generation: generation, state: state, definition: definition, err: fmt.Errorf("event page did not advance its cursor")}
+				}
+				cursor = next
+			}
+		} else {
+			current, events, cursor, err = m.backend.ReadEventBatch(m.ctx, state.ID, 0)
+			if err != nil {
+				return loadedMsg{generation: generation, state: state, definition: definition, err: err}
+			}
 		}
 		if current.ID != "" {
 			state = current
 		}
 		return loadedMsg{generation: generation, state: state, definition: definition, events: events, cursor: cursor}
+	}
+}
+
+func (m *model) openSession(id string) tea.Cmd {
+	m.setPage(pageSessions)
+	m.newSession = false
+	m.inFlight = false
+	m.loading = true
+	m.status = "正在切换会话…"
+	return m.loadSession(id, false)
+}
+
+func (m *model) resolveSessionID(value string) string {
+	if len(value) == 32 {
+		return value
+	}
+	var match string
+	for _, item := range m.sessions {
+		if strings.HasPrefix(strings.ToLower(item.ID), strings.ToLower(value)) {
+			if match != "" {
+				m.status = "短 ID 匹配多个会话；请用列表选择或 /find 更具体的摘要"
+				return ""
+			}
+			match = item.ID
+		}
+	}
+	if match != "" {
+		return match
+	}
+	return value
+}
+
+func (m *model) loadSessions(action, query string) tea.Cmd {
+	lister, ok := m.backend.(SessionLister)
+	if !ok {
+		m.status = "此后端不支持会话列表；可用 /switch SESSION_ID 打开已知会话"
+		return nil
+	}
+	if m.sessionBusy {
+		return nil
+	}
+	var cursor string
+	switch action {
+	case "first":
+	case "next":
+		if m.sessionNext == "" {
+			m.status = "已到会话列表末尾"
+			return nil
+		}
+		cursor = m.sessionNext
+	case "prev":
+		if len(m.sessionPages) < 2 {
+			m.status = "当前已是第一页"
+			return nil
+		}
+		cursor = m.sessionPages[len(m.sessionPages)-2]
+	case "find":
+	default:
+		m.status = "未知的会话列表操作"
+		return nil
+	}
+	m.sessionBusy = true
+	m.status = "正在读取会话列表…"
+	generation := m.generation
+	return func() tea.Msg {
+		if action != "find" {
+			page, err := lister.ListSessions(m.ctx, 20, cursor)
+			return sessionsMsg{page: page, err: err, generation: generation, action: action, cursor: cursor}
+		}
+		needle := strings.ToLower(strings.TrimSpace(query))
+		if needle == "" {
+			return sessionsMsg{err: fmt.Errorf("用法：/find 关键词"), generation: generation, action: "find"}
+		}
+		pageCursors := []string{""}
+		page, err := lister.ListSessions(m.ctx, 20, "")
+		for err == nil {
+			for _, item := range page.Items {
+				fields := []string{item.ID, item.Status, item.WorkDir, item.WorkflowVersion, fmt.Sprint(item.Revision)}
+				if item.UpdatedAt != nil {
+					fields = append(fields, item.UpdatedAt.UTC().Format("2006-01-02 15:04"))
+				}
+				searchable := strings.ToLower(strings.Join(fields, " "))
+				if strings.Contains(searchable, needle) {
+					return sessionsMsg{page: page, generation: generation, action: "find", cursor: pageCursors[len(pageCursors)-1], selectedID: item.ID, pageCursors: pageCursors}
+				}
+			}
+			if page.NextCursor == "" {
+				return sessionsMsg{err: fmt.Errorf("没有匹配的会话：%s", query), generation: generation, action: "find"}
+			}
+			cursor := page.NextCursor
+			pageCursors = append(pageCursors, cursor)
+			page, err = lister.ListSessions(m.ctx, 20, cursor)
+		}
+		return sessionsMsg{err: err, generation: generation, action: "find"}
 	}
 }
 
@@ -219,6 +346,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loading = false
 		if msg.err != nil {
+			if msg.state.ID != "" && msg.state.ID != m.state.ID {
+				m.state = msg.state
+				m.definition = msg.definition
+				m.events = nil
+				m.cursor = 0
+				m.log = nil
+				m.recovery = nil
+				m.partial.Reset()
+				m.partialOp = ""
+			}
 			m.status = "读取失败：" + msg.err.Error()
 			m.log = append(m.log, errorStyle.Render(m.status))
 			if m.state.ID != "" {
@@ -228,6 +365,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.state, m.definition, m.events, m.cursor = msg.state, msg.definition, msg.events, msg.cursor
 		m.inFlight = false
+		m.recovery = nil
+		m.log = nil
 		m.activeNode, m.activeStep = "", 0
 		m.partial.Reset()
 		m.partialOp = ""
@@ -311,16 +450,40 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.generation != m.generation {
 			return m, nil
 		}
+		m.sessionBusy = false
 		if msg.err != nil {
-			m.status = "会话列表读取失败：" + msg.err.Error()
+			m.status = "会话列表读取失败：" + msg.err.Error() + "；可用 /sessions 重试"
 			return m, nil
 		}
-		m.log = append(m.log, "最近创建的会话（使用 /switch ID 打开）：")
-		for _, item := range msg.sessions {
-			m.log = append(m.log, fmt.Sprintf("%s · %s · %s", item.ID, item.Status, item.WorkDir))
+		m.sessions = msg.page.Items
+		m.sessionNext = msg.page.NextCursor
+		switch msg.action {
+		case "first":
+			m.sessionPages = []string{""}
+		case "next":
+			m.sessionPages = append(m.sessionPages, msg.cursor)
+		case "prev":
+			if len(m.sessionPages) > 1 {
+				m.sessionPages = m.sessionPages[:len(m.sessionPages)-1]
+			}
+		case "find":
+			m.sessionPages = msg.pageCursors
 		}
-		if len(msg.sessions) == 0 {
-			m.log = append(m.log, "暂无会话")
+		m.sessionIndex = 0
+		if msg.selectedID != "" {
+			for index, item := range m.sessions {
+				if item.ID == msg.selectedID {
+					m.sessionIndex = index
+					break
+				}
+			}
+		}
+		if len(m.sessions) == 0 {
+			m.status = "暂无会话"
+		} else if msg.action == "find" {
+			m.status = "已定位会话 " + shortID(msg.selectedID) + "；Enter 打开"
+		} else {
+			m.status = fmt.Sprintf("会话列表 · 本页 %d 条；↑↓选择，Enter 打开", len(m.sessions))
 		}
 		m.syncViewport()
 		return m, nil
@@ -329,6 +492,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.status = fmt.Sprintf("失败状态 %s（revision %d）；可恢复操作：%s", msg.failure.Status, msg.failure.Revision, strings.Join(msg.failure.Recovery, ", "))
+		m.recovery = append(m.recovery[:0], msg.failure.Recovery...)
 		for _, action := range msg.failure.Actions {
 			m.log = append(m.log, fmt.Sprintf("动作 %s · 结果已知：%t", action.Key, action.HasResult))
 		}
@@ -464,7 +628,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.syncViewport()
 				return m, nil
 			case tea.KeyEnter:
-				m.setPage(navigationPages[m.navSelection])
+				next := navigationPages[m.navSelection]
+				m.setPage(next)
+				if next == pageSessions {
+					m.input.Focus()
+					return m, m.loadSessions("first", "")
+				}
 				return m, m.input.Focus()
 			case tea.KeyRunes:
 				switch string(msg.Runes) {
@@ -472,6 +641,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					selection := int(msg.Runes[0] - '1')
 					m.navSelection = selection
 					m.setPage(navigationPages[selection])
+					if selection == 0 {
+						m.input.Focus()
+						return m, m.loadSessions("first", "")
+					}
 					return m, m.input.Focus()
 				case "h", "H", "0":
 					m.setPage(pageHome)
@@ -489,10 +662,17 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyEnter {
+			if m.loading {
+				m.status = "会话正在读取，请稍候"
+				return m, nil
+			}
 			text := strings.TrimSpace(m.input.Value())
 			m.input.Reset()
 			m.input.Focus()
 			if text == "" {
+				if m.page == pageSessions && len(m.sessions) > 0 && m.sessionIndex < len(m.sessions) {
+					return m, m.openSession(m.sessions[m.sessionIndex].ID)
+				}
 				if m.state.Status == "paused" {
 					return m, m.submit("/continue")
 				}
@@ -501,6 +681,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.submit(text)
 		}
 		if msg.Type == tea.KeyUp || msg.Type == tea.KeyDown || msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown {
+			if m.page == pageSessions && !m.navFocused && len(m.sessions) > 0 && (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) {
+				if msg.Type == tea.KeyUp {
+					m.sessionIndex = (m.sessionIndex + len(m.sessions) - 1) % len(m.sessions)
+				} else {
+					m.sessionIndex = (m.sessionIndex + 1) % len(m.sessions)
+				}
+				m.syncViewport()
+				return m, nil
+			}
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(message)
 			return m, cmd
@@ -549,7 +738,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history")) {
 		m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
 		return nil
 	}
@@ -560,7 +749,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new")) {
+	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history")) {
 		m.status = "工作流使用固定响应；输入 /demo 选择离线演示"
 		return nil
 	}
@@ -585,17 +774,22 @@ func (m *model) submit(text string) tea.Cmd {
 			m.status = "正在创建会话…"
 			return m.loadSession("", true)
 		case "/switch", "/open":
+			if len(fields) == 1 {
+				if m.page == pageSessions && len(m.sessions) > 0 && m.sessionIndex < len(m.sessions) {
+					return m.openSession(m.sessions[m.sessionIndex].ID)
+				}
+				m.status = "用法：/switch SESSION_ID；也可先 /sessions 后选择"
+				return nil
+			}
 			if len(fields) != 2 {
 				m.status = "用法：/switch SESSION_ID"
 				return nil
 			}
-			m.setPage(pageSessions)
-			id := fields[1]
-			m.newSession = false
-			m.inFlight = false
-			m.loading = true
-			m.status = "正在切换会话…"
-			return m.loadSession(id, false)
+			id := m.resolveSessionID(fields[1])
+			if id == "" {
+				return nil
+			}
+			return m.openSession(id)
 		case "/retry":
 			if m.inFlight {
 				return nil
@@ -624,18 +818,28 @@ func (m *model) submit(text string) tea.Cmd {
 			})
 		case "/sessions":
 			m.setPage(pageSessions)
-			lister, ok := m.backend.(interface {
-				RecentSessions(context.Context) ([]session.Session, error)
-			})
-			if !ok {
-				m.status = "远程会话列表尚不可用；请使用 /switch ID"
+			action := "first"
+			if len(fields) > 1 {
+				switch fields[1] {
+				case "next":
+					action = "next"
+				case "prev":
+					action = "prev"
+				default:
+					m.status = "用法：/sessions [next|prev]"
+					return nil
+				}
+			}
+			return m.loadSessions(action, "")
+		case "/find":
+			query := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
+			return m.loadSessions("find", query)
+		case "/history":
+			if m.state.ID == "" {
+				m.status = "当前没有可刷新的会话历史"
 				return nil
 			}
-			generation := m.generation
-			return func() tea.Msg {
-				sessions, err := lister.RecentSessions(m.ctx)
-				return sessionsMsg{sessions: sessions, err: err, generation: generation}
-			}
+			return m.openSession(m.state.ID)
 		case "/failure":
 			return m.failure()
 		case "/help":
@@ -798,7 +1002,39 @@ func (m *model) navigationView() string {
 func (m *model) pageContent() []string {
 	switch m.page {
 	case pageSessions:
-		return []string{"/new 新建 · /sessions 查看最近会话 · /switch ID 或 /open ID 切换"}
+		lines := []string{"↑↓选择 · Enter 打开/恢复 · /sessions [next|prev] 分页 · /find 关键词 搜索 · /history 刷新历史 · /new 新建"}
+		if m.state.ID != "" {
+			switch m.state.Status {
+			case "paused":
+				lines = append(lines, "当前会话已暂停：按 Enter 或 /continue 推进一次。")
+			case "failed":
+				if hasRecovery(m.recovery, "retry") {
+					lines = append(lines, "当前会话失败：/failure 查看诊断；当前可用 /retry [动作键]。")
+				} else {
+					lines = append(lines, "当前会话失败：/failure 查看诊断；暂无可用的自动恢复操作。")
+				}
+			case "pending_confirmation":
+				available := make([]string, 0, len(m.recovery))
+				for _, operation := range m.recovery {
+					switch operation {
+					case "confirm":
+						available = append(available, "/confirm ACTION_KEY JSON")
+					case "retry":
+						available = append(available, "/retry [ACTION_KEY]")
+					}
+				}
+				if len(available) == 0 {
+					lines = append(lines, "动作结果待确认：正在查询恢复操作；用 /failure 刷新诊断。")
+				} else {
+					lines = append(lines, "动作结果待确认："+strings.Join(available, " 或 ")+"；用户需明确选择。")
+				}
+			case "ready":
+				lines = append(lines, "当前会话可追加消息；/run 推进一个步骤。")
+			case "completed":
+				lines = append(lines, "当前会话已完成；历史记录可在下方滚动查看。")
+			}
+		}
+		return lines
 	case pageWorkflow:
 		return []string{"工作流管理入口尚未开放；可在终端运行 `jig workflow active` 查看活跃定义。"}
 	case pageSettings:
@@ -807,7 +1043,7 @@ func (m *model) pageContent() []string {
 		return []string{
 			"Tab 聚焦导航；↑↓ 选择，1–3 直达，Enter 打开；Esc 返回首页。",
 			"F1 或 /help 打开帮助；从帮助按 Esc 返回打开前的页面。",
-			"常用：/new、/sessions、/switch ID、/open ID、/run、/continue。",
+			"会话：/new、/sessions [next|prev]、↑↓选择、Enter 打开、/find 关键词、/history 刷新、/switch ID；历史按序号，临时流断线丢弃。",
 			"失败恢复：/failure、/confirm KEY JSON、/retry [KEY]；选择：/demo、/model。",
 			"输入普通文本开始任务；暂停时空输入后按 Enter 继续；Ctrl+C 退出。",
 		}
@@ -990,7 +1226,39 @@ func (m *model) currentStep() (int, int, string) {
 }
 
 func (m *model) rebuildLog() {
-	lines := make([]string, 0, len(m.events)+len(m.log))
+	lines := make([]string, 0, len(m.events)+len(m.log)+len(m.sessions)+1)
+	if m.page == pageSessions {
+		switch {
+		case m.sessionBusy:
+			lines = append(lines, mutedStyle.Render("正在读取会话摘要…"))
+		case len(m.sessions) == 0:
+			lines = append(lines, mutedStyle.Render("当前页没有会话；/sessions 可重新查询。"))
+		default:
+			lines = append(lines, "会话摘要（显示短 ID，Enter 使用稳定 ID 打开）：")
+			pathKind := "本地路径"
+			if remote, ok := m.backend.(interface{ Remote() bool }); ok && remote.Remote() {
+				pathKind = "服务端路径"
+			}
+			for index, item := range m.sessions {
+				updated := "未知"
+				if item.UpdatedAt != nil {
+					updated = item.UpdatedAt.UTC().Format("2006-01-02 15:04")
+				}
+				line := fmt.Sprintf("[%d] %s · %s · r%d · 更新 %s · 工作流 %s · %s: %s", index+1, shortID(item.ID), item.Status, item.Revision, updated, shortVersion(item.WorkflowVersion), pathKind, item.WorkDir)
+				if index == m.sessionIndex {
+					lines = append(lines, activeStyle.Render("▶ "+line))
+				} else {
+					lines = append(lines, line)
+				}
+			}
+			if m.sessionNext != "" {
+				lines = append(lines, mutedStyle.Render("还有更多会话：/sessions next"))
+			}
+			if len(m.sessionPages) > 1 {
+				lines = append(lines, mutedStyle.Render("返回上一页：/sessions prev"))
+			}
+		}
+	}
 	for _, event := range m.events {
 		if line := renderEvent(event); line != "" {
 			lines = append(lines, line)
@@ -1050,20 +1318,36 @@ func renderEvent(event session.Event) string {
 	}
 	switch event.Type {
 	case "message":
-		return "你：" + textValue("text")
+		return fmt.Sprintf("[%d] 你：%s", event.Seq, textValue("text"))
 	case "plan", "phase":
-		return fmt.Sprintf("Agent [%s]：%s", event.NodeID, textValue("agent_response"))
+		return fmt.Sprintf("[%d] Agent [%s]：%s", event.Seq, event.NodeID, textValue("agent_response"))
 	case "split":
-		return fmt.Sprintf("计划 [%s]：%s", event.NodeID, textValue("prompt"))
+		return fmt.Sprintf("[%d] 计划 [%s]：%s", event.Seq, event.NodeID, textValue("prompt"))
 	case "command":
-		return fmt.Sprintf("命令 [%s]：%s", event.NodeID, string(event.Data))
+		return fmt.Sprintf("[%d] 命令 [%s]：%s", event.Seq, event.NodeID, string(event.Data))
 	case "failure_diagnostic", "invalid_plan":
-		return errorStyle.Render(fmt.Sprintf("失败 [%s]：%s", event.Type, string(event.Data)))
+		return errorStyle.Render(fmt.Sprintf("[%d] 失败 [%s]：%s", event.Seq, event.Type, string(event.Data)))
 	case "step_paused", "paused", "workflow_completed", "completed", "failed", "pending_confirmation", "step_completed":
 		return fmt.Sprintf("[%d] %s · %s", event.Seq, event.Type, event.NodeID)
 	default:
 		return fmt.Sprintf("[%d] %s · %s", event.Seq, event.Type, event.NodeID)
 	}
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func hasRecovery(options []string, want string) bool {
+	for _, option := range options {
+		if option == want {
+			return true
+		}
+	}
+	return false
 }
 
 func shortVersion(version string) string {

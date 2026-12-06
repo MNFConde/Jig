@@ -141,7 +141,7 @@ func (s *Store) Rewind(ctx context.Context, id string, expected int64, checkpoin
 	if err != nil {
 		return Session{}, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE sessions SET revision=revision+1,checkpoint_id=?,status=? WHERE session_id=? AND revision=? AND owner_token=''`, newID, saved.Status, id, expected)
+	res, err := tx.ExecContext(ctx, `UPDATE sessions SET revision=revision+1,checkpoint_id=?,status=?,updated_at=? WHERE session_id=? AND revision=? AND owner_token=''`, newID, saved.Status, timestampNow(), id, expected)
 	if err != nil {
 		return Session{}, databaseError("update rewind pointer", err)
 	}
@@ -236,7 +236,8 @@ func (s *Store) Fork(ctx context.Context, source string, expected int64, checkpo
 		return Session{}, err
 	}
 	child := Session{ID: id, CheckpointID: cp, WorkflowVersion: parent.WorkflowVersion, Status: saved.Status, WorkDir: filepath.Clean(workDir)}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(session_id,revision,checkpoint_id,workflow_version,status,work_dir,owner_token) VALUES(?,0,?,?,?,?, '')`, id, cp, parent.WorkflowVersion, saved.Status, child.WorkDir); err != nil {
+	updatedAt := timestampNow()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(session_id,revision,checkpoint_id,workflow_version,status,work_dir,owner_token,updated_at) VALUES(?,0,?,?,?,?, '',?)`, id, cp, parent.WorkflowVersion, saved.Status, child.WorkDir, updatedAt); err != nil {
 		return Session{}, databaseError("create fork session", err)
 	}
 	encoded, _ := json.Marshal(saved.Messages)
@@ -741,7 +742,7 @@ func (s *Store) Compress(ctx context.Context, id string, expected int64, summary
 	if err != nil {
 		return Session{}, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE sessions SET revision=revision+1,checkpoint_id=? WHERE session_id=? AND revision=? AND owner_token=''`, newID, id, expected)
+	res, err := tx.ExecContext(ctx, `UPDATE sessions SET revision=revision+1,checkpoint_id=?,updated_at=? WHERE session_id=? AND revision=? AND owner_token=''`, newID, timestampNow(), id, expected)
 	if err != nil {
 		return Session{}, databaseError("update compressed session pointer", err)
 	}

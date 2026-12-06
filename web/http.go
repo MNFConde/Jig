@@ -39,6 +39,7 @@ func NewWithWorkDir(service *core.Service, workDir string) http.Handler {
 	mux.HandleFunc("POST /api/v1/workflows/validate", a.workflow(false))
 	mux.HandleFunc("POST /api/v1/workflows/publish", a.workflow(true))
 	mux.HandleFunc("POST /api/v1/sessions", a.create)
+	mux.HandleFunc("GET /api/v1/sessions", a.sessions)
 	mux.HandleFunc("GET /api/v1/sessions/{id}", a.status)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/workflow", a.workflowSnapshot)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", a.message)
@@ -111,7 +112,7 @@ func routeExists(path string) bool {
 		len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "events" && parts[5] == "stream"
 }
 func knownRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/healthz" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
+	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
 		return true
 	}
 	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
@@ -354,13 +355,67 @@ func parseAfter(r *http.Request) (int64, error) {
 	}
 	return n, nil
 }
+
+func parseOptionalLimit(r *http.Request, max int) (int, bool, error) {
+	values, ok := r.URL.Query()["limit"]
+	if !ok {
+		return 0, false, nil
+	}
+	if len(values) != 1 || values[0] == "" {
+		return 0, true, fmt.Errorf("%w: limit must occur once and be a positive integer", session.ErrInvalid)
+	}
+	limit, err := strconv.Atoi(values[0])
+	if err != nil || limit < 1 || limit > max {
+		return 0, true, fmt.Errorf("%w: limit must be between 1 and %d", session.ErrInvalid, max)
+	}
+	return limit, true, nil
+}
+
+func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
+	limit, hasLimit, err := parseOptionalLimit(r, 100)
+	if err != nil {
+		a.fail(w, session.Session{}, err)
+		return
+	}
+	if !hasLimit {
+		limit = 20
+	}
+	cursors := r.URL.Query()["cursor"]
+	if len(cursors) > 1 {
+		a.fail(w, session.Session{}, fmt.Errorf("%w: cursor must occur at most once", session.ErrInvalid))
+		return
+	}
+	cursor := ""
+	if len(cursors) == 1 {
+		cursor = cursors[0]
+	}
+	page, err := a.service.ListSessions(r.Context(), limit, cursor)
+	if err != nil {
+		a.fail(w, session.Session{}, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 func (a *API) events(w http.ResponseWriter, r *http.Request) {
 	after, e := parseAfter(r)
 	if e != nil {
 		a.fail(w, session.Session{}, e)
 		return
 	}
-	s, events, next, e := a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
+	limit, hasLimit, e := parseOptionalLimit(r, 1000)
+	if e != nil {
+		a.fail(w, session.Session{}, e)
+		return
+	}
+	var s session.Session
+	var events []session.Event
+	var next int64
+	if hasLimit {
+		s, events, next, e = a.service.ReadEventPage(r.Context(), r.PathValue("id"), after, limit)
+	} else {
+		s, events, next, e = a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
+	}
 	if e != nil {
 		a.fail(w, s, e)
 		return

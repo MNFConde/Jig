@@ -127,6 +127,11 @@ func (s *Service) RecentSessions(ctx context.Context) ([]session.Session, error)
 	return s.store.RecentSessions(ctx)
 }
 
+// ListSessions returns a cursor-paginated view for local and remote browsers.
+func (s *Service) ListSessions(ctx context.Context, limit int, cursor string) (session.SessionPage, error) {
+	return s.store.ListSessions(ctx, limit, cursor)
+}
+
 // Workflow returns the immutable definition pinned to a session.
 func (s *Service) Workflow(ctx context.Context, id string) (workflow.Definition, error) {
 	state, err := s.store.Status(ctx, id)
@@ -161,6 +166,14 @@ func (s *Service) ReadEventBatch(ctx context.Context, id string, after int64) (s
 		return session.Session{}, nil, after, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
 	}
 	return s.store.ReadEventBatch(ctx, id, after)
+}
+
+// ReadEventPage returns a finite batch of committed events and its matching state.
+func (s *Service) ReadEventPage(ctx context.Context, id string, after int64, limit int) (session.Session, []session.Event, int64, error) {
+	if after < 0 {
+		return session.Session{}, nil, after, fmt.Errorf("%w: event cursor must be nonnegative", session.ErrInvalid)
+	}
+	return s.store.ReadEventPage(ctx, id, after, limit)
 }
 
 // SubscribeOutput observes in-flight text for one session. Frames are process-local and never durable.

@@ -39,6 +39,23 @@ type Session struct {
 	WorkDir         string `json:"-"`
 }
 
+// SessionSummary is the searchable metadata shown by local and remote session browsers.
+type SessionSummary struct {
+	ID              string     `json:"session_id"`
+	Revision        int64      `json:"revision"`
+	Status          string     `json:"status"`
+	WorkDir         string     `json:"work_dir"`
+	WorkflowVersion string     `json:"workflow_version"`
+	UpdatedAt       *time.Time `json:"updated_at"`
+	CheckpointID    string     `json:"-"`
+}
+
+// SessionPage contains one stable page of session summaries.
+type SessionPage struct {
+	Items      []SessionSummary `json:"items"`
+	NextCursor string           `json:"next_cursor"`
+}
+
 // Failure describes the latest durable failure or unresolved action.
 type Failure struct {
 	Session  Session  `json:"-"`
@@ -299,9 +316,10 @@ func (s *Store) create(ctx context.Context, workDir, defaultVersion string, defi
 		Status:          "ready",
 		WorkDir:         workDir,
 	}
+	updatedAt := timestampNow()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions
-		(session_id, revision, checkpoint_id, workflow_version, status, work_dir, owner_token)
-		VALUES(?, 0, ?, ?, 'ready', ?, '')`, id, checkpointID, active.String, workDir); err != nil {
+		(session_id, revision, checkpoint_id, workflow_version, status, work_dir, owner_token, updated_at)
+		VALUES(?, 0, ?, ?, 'ready', ?, '', ?)`, id, checkpointID, active.String, workDir, updatedAt); err != nil {
 		return Session{}, databaseError("insert session", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, messages, status)
@@ -350,27 +368,16 @@ func (s *Store) Status(ctx context.Context, id string) (Session, error) {
 
 // RecentSessions returns at most 20 sessions in reverse creation order.
 func (s *Store) RecentSessions(ctx context.Context) ([]Session, error) {
-	if err := checkContext(ctx); err != nil {
+	page, err := s.ListSessions(ctx, 20, "")
+	if err != nil {
 		return nil, err
 	}
-	if s == nil || s.db == nil {
-		return nil, invalid("store is required")
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT session_id, revision, checkpoint_id, workflow_version, status, work_dir FROM sessions ORDER BY rowid DESC LIMIT 20`)
-	if err != nil {
-		return nil, databaseError("list sessions", err)
-	}
-	defer rows.Close()
-	var result []Session
-	for rows.Next() {
-		var item Session
-		if err := rows.Scan(&item.ID, &item.Revision, &item.CheckpointID, &item.WorkflowVersion, &item.Status, &item.WorkDir); err != nil {
-			return nil, databaseError("scan session", err)
-		}
-		result = append(result, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, databaseError("list sessions", err)
+	result := make([]Session, 0, len(page.Items))
+	for _, item := range page.Items {
+		result = append(result, Session{
+			ID: item.ID, Revision: item.Revision, CheckpointID: item.CheckpointID,
+			WorkflowVersion: item.WorkflowVersion, Status: item.Status, WorkDir: item.WorkDir,
+		})
 	}
 	return result, nil
 }
@@ -472,56 +479,7 @@ func (s *Store) Events(ctx context.Context, id string, after int64) ([]Event, er
 
 // ReadEventBatch reads the session state and its events from one SQLite read transaction.
 func (s *Store) ReadEventBatch(ctx context.Context, id string, after int64) (Session, []Event, int64, error) {
-	if err := checkContext(ctx); err != nil {
-		return Session{}, nil, after, err
-	}
-	if s == nil || s.db == nil || !validID(id) || after < 0 {
-		return Session{}, nil, after, invalid("store, valid session ID, and nonnegative cursor are required")
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Session{}, nil, after, databaseError("begin event batch read", err)
-	}
-	defer tx.Rollback()
-	state, err := readSessionTx(ctx, tx, id)
-	if err != nil {
-		return Session{}, nil, after, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT seq, session_id, workflow_version, event_type, node_id, step, data
-		FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`, id, after)
-	if err != nil {
-		return Session{}, nil, after, databaseError("query session event batch", err)
-	}
-	events := make([]Event, 0)
-	cursor := after
-	for rows.Next() {
-		var event Event
-		var nodeID sql.NullString
-		var data []byte
-		if err := rows.Scan(&event.Seq, &event.SessionID, &event.WorkflowVersion, &event.Type, &nodeID, &event.Step, &data); err != nil {
-			rows.Close()
-			return Session{}, nil, after, databaseError("read session event batch", err)
-		}
-		if nodeID.Valid {
-			event.NodeID = nodeID.String
-		}
-		if data != nil {
-			event.Data = json.RawMessage(bytes.Clone(data))
-		}
-		events = append(events, event)
-		cursor = event.Seq
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return Session{}, nil, after, databaseError("iterate session event batch", err)
-	}
-	if err := rows.Close(); err != nil {
-		return Session{}, nil, after, databaseError("close session event batch", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return Session{}, nil, after, databaseError("commit event batch read", err)
-	}
-	return state, events, cursor, nil
+	return s.readEventBatch(ctx, id, after, 0)
 }
 
 // Failure returns the latest failure-related events and action journal entries
@@ -622,10 +580,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
 	}
-	if version > 6 {
-		return fmt.Errorf("session database schema version %d is newer than supported version 6", version)
+	if version > 7 {
+		return fmt.Errorf("session database schema version %d is newer than supported version 7", version)
 	}
-	if version == 6 {
+	if version == 7 {
 		if err := tx.Commit(); err != nil {
 			return databaseError("finish session schema check", err)
 		}
@@ -648,7 +606,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			workflow_version TEXT NOT NULL REFERENCES workflow_snapshots(version),
 			status TEXT NOT NULL CHECK(status IN ('ready', 'paused', 'completed', 'failed', 'pending_confirmation')),
 			work_dir TEXT NOT NULL,
-			owner_token TEXT NOT NULL DEFAULT ''
+			owner_token TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER
 		)`,
 		`CREATE TABLE IF NOT EXISTS checkpoints (
 			session_id TEXT NOT NULL REFERENCES sessions(session_id),
@@ -798,7 +757,38 @@ func (s *Store) migrate(ctx context.Context) error {
 			return databaseError("migrate session plans to checkpoint history", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 6`); err != nil {
+	if version < 7 {
+		rows, err := tx.QueryContext(ctx, `PRAGMA table_info(sessions)`)
+		if err != nil {
+			return databaseError("inspect session summary schema", err)
+		}
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var def sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+				rows.Close()
+				return databaseError("read session summary schema", err)
+			}
+			if name == "updated_at" {
+				found = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return databaseError("iterate session summary schema", err)
+		}
+		if err := rows.Close(); err != nil {
+			return databaseError("close session summary schema", err)
+		}
+		if !found {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE sessions ADD COLUMN updated_at INTEGER`); err != nil {
+				return databaseError("migrate session update timestamp", err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 7`); err != nil {
 		return databaseError("set session schema version", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -911,8 +901,8 @@ func appendEventsTx(ctx context.Context, tx *sql.Tx, session Session, events []E
 }
 
 func updateRevisionTx(ctx context.Context, tx *sql.Tx, id string, expected int64, extraCondition string) (Session, error) {
-	result, err := tx.ExecContext(ctx, `UPDATE sessions SET revision = revision + 1
-		WHERE session_id = ? AND revision = ? AND `+extraCondition, id, expected)
+	result, err := tx.ExecContext(ctx, `UPDATE sessions SET revision = revision + 1, updated_at = ?
+		WHERE session_id = ? AND revision = ? AND `+extraCondition, timestampNow(), id, expected)
 	if err != nil {
 		return Session{}, databaseError("advance session revision", err)
 	}

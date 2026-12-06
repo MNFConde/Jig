@@ -43,7 +43,11 @@ func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 		withBody := false
 		switch r.URL.Path {
 		case "/api/v1/sessions":
-			wantMethod, withBody = http.MethodPost, true
+			if r.Method == http.MethodPost {
+				wantMethod, withBody = http.MethodPost, true
+			} else if r.URL.Query().Get("limit") != "2" || r.URL.Query().Get("cursor") != "cursor-value" {
+				t.Errorf("session page query = %q", r.URL.RawQuery)
+			}
 		case "/api/v1/sessions/" + sessionID:
 		case "/api/v1/sessions/" + sessionID + "/messages":
 			wantMethod, withBody = http.MethodPost, true
@@ -55,7 +59,11 @@ func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 			wantMethod, withBody = http.MethodPost, true
 		case "/api/v1/sessions/" + sessionID + "/failure":
 		case "/api/v1/sessions/" + sessionID + "/events":
-			if r.URL.Query().Get("after") != "9" {
+			if r.URL.Query().Get("limit") == "2" {
+				if r.URL.Query().Get("after") != "10" {
+					t.Errorf("event page cursor = %q, want 10", r.URL.Query().Get("after"))
+				}
+			} else if r.URL.Query().Get("after") != "9" {
 				t.Errorf("event cursor = %q, want 9", r.URL.Query().Get("after"))
 			}
 		case "/api/v1/sessions/" + sessionID + "/workflow":
@@ -97,10 +105,20 @@ func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/api/v1/sessions":
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `{"items":[{"session_id":"session-a","revision":8,"status":"paused","work_dir":"/server/work","workflow_version":"workflow-v1","updated_at":null}],"next_cursor":"next"}`)
+			} else {
+				_, _ = io.WriteString(w, `{"session_id":"session-a","revision":8,"checkpoint_id":"checkpoint-a","workflow_version":"workflow-v1","status":"ready"}`)
+			}
 		case "/api/v1/sessions/" + sessionID + "/failure":
 			_, _ = io.WriteString(w, `{"session":{"session_id":"session-a","revision":8,"status":"failed"},"events":[{"seq":10,"type":"failure_diagnostic"}],"actions":[{"key":"command:test","has_result":false}],"recovery":["retry"]}`)
 		case "/api/v1/sessions/" + sessionID + "/events":
-			_, _ = io.WriteString(w, `{"session":{"session_id":"session-a","revision":8,"status":"paused"},"events":[{"seq":10,"session_id":"session-a","type":"paused"}],"next_cursor":10}`)
+			if r.URL.Query().Get("limit") == "2" {
+				_, _ = io.WriteString(w, `{"session":{"session_id":"session-a","revision":8,"status":"paused"},"events":[{"seq":11,"session_id":"session-a","type":"step_completed"}],"next_cursor":11}`)
+			} else {
+				_, _ = io.WriteString(w, `{"session":{"session_id":"session-a","revision":8,"status":"paused"},"events":[{"seq":10,"session_id":"session-a","type":"paused"}],"next_cursor":10}`)
+			}
 		case "/api/v1/sessions/" + sessionID + "/workflow":
 			_, _ = io.WriteString(w, `{"workflow_version":"workflow-v1","definition":{"schema_version":1}}`)
 		default:
@@ -114,6 +132,10 @@ func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	page, err := backend.ListSessions(ctx, 2, "cursor-value")
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != sessionID || page.Items[0].WorkDir != "/server/work" || page.NextCursor != "next" {
+		t.Fatalf("session page=%+v err=%v", page, err)
+	}
 	checkState := func(got session.Session, err error) {
 		t.Helper()
 		if err != nil {
@@ -149,6 +171,10 @@ func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 	}
 	if state.ID != sessionID || state.Status != "paused" || len(events) != 1 || events[0].Seq != 10 || cursor != 10 {
 		t.Fatalf("event batch state=%+v events=%+v cursor=%d", state, events, cursor)
+	}
+	state, events, cursor, err = backend.ReadEventPage(ctx, sessionID, 10, 2)
+	if err != nil || state.ID != sessionID || len(events) != 1 || events[0].Seq != 11 || cursor != 11 {
+		t.Fatalf("event page state=%+v events=%+v cursor=%d err=%v", state, events, cursor, err)
 	}
 	definition, err := backend.Workflow(ctx, sessionID)
 	if err != nil {
