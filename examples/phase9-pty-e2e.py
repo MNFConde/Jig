@@ -75,8 +75,11 @@ def events(binary, db, session_id):
 
 
 def latest_session(db):
-    with sqlite3.connect(db) as connection:
+    connection = sqlite3.connect(db)
+    try:
         row = connection.execute("select session_id, status, workflow_version from sessions order by rowid desc limit 1").fetchone()
+    finally:
+        connection.close()
     if row is None:
         raise RuntimeError("no durable session found")
     return row
