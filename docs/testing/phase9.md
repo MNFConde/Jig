@@ -74,3 +74,11 @@ Linux x86_64、Debian 内核 `6.12.118+deb13-cloud-amd64`、Go `1.27.4 linux/amd
 产品支持范围为 Linux amd64、Windows amd64、macOS arm64 候选包所列目标（具体归档架构见[用户手册](../guide/README.md#支持范围与获取发布包)）：三平台 CLI/TUI 支持本地会话、历史、终端 JSON 工作流编辑及远程 TUI 客户端；HTTP 服务和本地网页编辑器只随 Linux 包交付，远程 HTTP 服务也按 Linux 服务端路径工作。Windows/macOS 和无浏览器场景通过客户端终端 JSON 文件编辑、校验和发布。阶段 9 原生三平台 CI 已接入新的 PTY/ConPTY 场景，但本地记录不冒充该 CI 已运行；三平台原生 CI 与独立阶段审查由主代理另行派发。
 
 本机环境为 Linux amd64、Go `1.27.4`。用当前代码构建后执行 `python3 examples/phase9-pty-e2e.py --binary /tmp/jig-stage9-installed-current/jig` 通过；远程场景启动真实本地 HTTP 服务并经代理断流。新增行为测试覆盖确认/重试、命令失败诊断、HTTP lease 错误恢复、编辑器资源发现/静态回退、LocalBackend 会话分页和事件历史。`make check-coverage` 通过，业务包语句覆盖率为 **77.2%**，达到 9-A 的 77.1% 阶段目标。`make check PNPM='corepack pnpm@11.25.0'` 在 Linux 本地文件系统 worktree 上完整通过（格式、vet、全量 Go 测试、TypeScript 检查及 Vite 构建）；原 `/d` 共享挂载不支持 pnpm 所需的 symlink，故检查在相同代码的本地文件系统副本执行。
+
+## 阶段 9 独立审查与 CI 交接
+
+2026-12-06 独立审查覆盖 `0d2b1f6..dbafa9d` 的阶段 9 改动，并复核至 `8934643`。审查对照批准计划、目录规则、架构及首版契约；检查核心/适配边界、配置与凭据投影、恢复语义、并发、编辑器 lease 生命周期和验收脚本。修正项为：TUI 终端字段编辑现在完整解析允许含点号的节点 ID；窄屏旧 PTY 标题断言改为当前紧凑布局；首次启动模型验收经 `/settings refresh` 核对 `JIG_MODEL` 值，避免长工作目录截断状态行；Windows 验收显式关闭临时 SQLite 连接，远程 `/new` 先断言命令出现在输入提示后再回车并确认新会话持久化。原生终端验收步骤新增 10 分钟超时，防止平台作业无限等待。对应审查修正提交为 `0e574ec`、`321583a`、`1693bcb`、`de5f337`、`00b0654`、`fc6cccb` 和 `8934643`。
+
+Linux 本地文件系统 worktree 上，README 对应 `make check PNPM='corepack pnpm@11.25.0'`、`make check-coverage`（77.2%）、`go test -race ./core ./tui`、生产包依赖边界检查及阶段 5/8/9 PTY 验收均通过。原生终端 CI 最新审查提交 `89346436171f56067861b246650fadb122d11a5a` 的三项流程全部通过：[Native core regression](https://github.com/MNFConde/Jig/actions/runs/47616422759)、[Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/47616422723) 和 [Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/47616422779)。
+
+阶段 9.10/9.11 仍未完成人类使用者的真实终端复核，代理 PTY/ConPTY 和 CI 不替代人工抽查；阶段 8 真实模型及三平台人工补验仍依执行清单延后至阶段 9 后。本记录仅完成独立审查与 CI 交接，不据此勾选 9.10/9.11 或阶段 9。
