@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"jig/core"
 	"jig/session"
@@ -16,6 +17,7 @@ import (
 
 type testBackend struct {
 	appendErr        error
+	statusID         string
 	appendedID       string
 	appendedRevision int64
 	appendedText     string
@@ -30,8 +32,9 @@ type testBackend struct {
 func (b *testBackend) Create(context.Context, string) (session.Session, error) {
 	return session.Session{}, nil
 }
-func (b *testBackend) Status(context.Context, string) (session.Session, error) {
-	return session.Session{}, nil
+func (b *testBackend) Status(_ context.Context, id string) (session.Session, error) {
+	b.statusID = id
+	return session.Session{ID: id, Status: "ready"}, nil
 }
 func (b *testBackend) Append(_ context.Context, id string, revision int64, text string) (session.Session, error) {
 	b.appendedID, b.appendedRevision, b.appendedText = id, revision, text
@@ -59,6 +62,15 @@ func (b *testBackend) Workflow(context.Context, string) (workflow.Definition, er
 }
 func (b *testBackend) Subscribe(context.Context, string, int64) (<-chan StreamItem, func()) {
 	return make(chan StreamItem), func() {}
+}
+
+type sessionListTestBackend struct {
+	*testBackend
+	sessions []session.Session
+}
+
+func (b *sessionListTestBackend) RecentSessions(context.Context) ([]session.Session, error) {
+	return b.sessions, nil
 }
 
 func TestTUIShowsLiveOutputAndCurrentStep(t *testing.T) {
@@ -154,6 +166,151 @@ func TestSmallTerminalTruncatesLargeGraphAndKeepsInput(t *testing.T) {
 	for _, want := range []string{"Jig · 交互 TUI", "会话 tiny-term", "paused", "已截断，隐藏", "> "} {
 		if !strings.Contains(view, want) {
 			t.Errorf("small-terminal view missing %q: %s", want, view)
+		}
+	}
+}
+
+func TestKeyboardNavigationHelpAndBackPreserveInput(t *testing.T) {
+	input := textinput.New()
+	input.SetValue("draft task")
+	m := model{
+		input:  input,
+		state:  session.Session{ID: "session-a", Status: "ready"},
+		status: "会话已打开",
+		width:  80,
+		height: 24,
+	}
+	m.syncViewport()
+
+	for _, key := range []tea.KeyType{tea.KeyTab, tea.KeyDown, tea.KeyEnter} {
+		updated, _ := m.Update(tea.KeyMsg{Type: key})
+		m = *updated.(*model)
+	}
+	if m.page != pageWorkflow || m.navFocused {
+		t.Fatalf("keyboard selection opened page=%v navFocused=%t", m.page, m.navFocused)
+	}
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	m = *updated.(*model)
+	if m.page != pageHelp || m.previousPage != pageWorkflow {
+		t.Fatalf("help page=%v previous=%v", m.page, m.previousPage)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = *updated.(*model)
+	if m.page != pageWorkflow {
+		t.Fatalf("Escape from help returned to page %v", m.page)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = *updated.(*model)
+	if m.page != pageHome || m.input.Value() != "draft task" {
+		t.Fatalf("Escape returned to page=%v with input=%q", m.page, m.input.Value())
+	}
+}
+
+func TestTextHelpCommandAndSessionShortcutsRemainAvailable(t *testing.T) {
+	input := textinput.New()
+	m := model{input: input, state: session.Session{ID: "session-a", Status: "ready"}}
+	m.setPage(pageSettings)
+	m.submit("/help")
+	if m.page != pageHelp {
+		t.Fatalf("/help opened page %v", m.page)
+	}
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = *updated.(*model)
+	if m.page != pageSettings {
+		t.Fatalf("Escape returned to page %v", m.page)
+	}
+	cmd := m.submit("/new")
+	if m.page != pageSessions || cmd == nil || !m.loading {
+		t.Fatalf("/new page=%v command=%t loading=%t", m.page, cmd != nil, m.loading)
+	}
+}
+
+func TestLeftArrowStillMovesTheTextInputCursor(t *testing.T) {
+	input := textinput.New()
+	input.SetValue("ab")
+	input.Focus()
+	m := model{input: input}
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m = *updated.(*model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = *updated.(*model)
+	if got := m.input.Value(); got != "axb" {
+		t.Fatalf("left arrow did not move the input cursor: %q", got)
+	}
+}
+
+func TestSessionsAndSwitchCommandsKeepTheirBackendBehavior(t *testing.T) {
+	backend := &sessionListTestBackend{
+		testBackend: &testBackend{},
+		sessions:    []session.Session{{ID: "recent-session", Status: "paused", WorkDir: "/project"}},
+	}
+	m := model{ctx: context.Background(), backend: backend, state: session.Session{ID: "current", Status: "ready"}}
+	listCmd := m.submit("/sessions")
+	if listCmd == nil || m.page != pageSessions {
+		t.Fatalf("/sessions page=%v command=%t", m.page, listCmd != nil)
+	}
+	listMsg := listCmd().(sessionsMsg)
+	m.Update(listMsg)
+	if !strings.Contains(strings.Join(m.log, "\n"), "recent-session · paused · /project") {
+		t.Fatalf("/sessions did not show the backend result: %v", m.log)
+	}
+
+	switchCmd := m.submit("/switch target-session")
+	if switchCmd == nil || m.page != pageSessions || !m.loading {
+		t.Fatalf("/switch page=%v command=%t loading=%t", m.page, switchCmd != nil, m.loading)
+	}
+	loaded := switchCmd().(loadedMsg)
+	if backend.statusID != "target-session" || loaded.state.ID != "target-session" {
+		t.Fatalf("/switch requested %q and loaded %+v", backend.statusID, loaded.state)
+	}
+}
+
+func TestNarrowTerminalKeepsNavigationAndInputWithinBounds(t *testing.T) {
+	input := textinput.New()
+	input.SetValue("中文任务 draft")
+	m := model{
+		state:      session.Session{ID: "a-session-with-a-long-identifier", Revision: 4, Status: "paused", WorkflowVersion: "a-very-long-workflow-version"},
+		definition: workflow.Definition{Nodes: []workflow.Node{{ID: "very-long-agent-node-name", Kind: "agent"}}, Edges: []workflow.Edge{{From: "very-long-agent-node-name", To: "very-long-agent-node-name"}}},
+		input:      input,
+		width:      48,
+		height:     12,
+		status:     "这是一个很长的状态诊断，窄终端上应截断但仍保留主要状态和输入提示。",
+		log:        []string{"已提交的会话消息"},
+	}
+	m.input.Width = m.width - 4
+	m.syncViewport()
+
+	view := m.View()
+	if rows := strings.Count(view, "\n") + 1; rows > m.height {
+		t.Fatalf("narrow view uses %d rows in a %d-row terminal: %s", rows, m.height, view)
+	}
+	for i, line := range strings.Split(view, "\n") {
+		if columns := lipgloss.Width(line); columns > m.width {
+			t.Errorf("line %d uses %d columns in a %d-column terminal: %q", i+1, columns, m.width, line)
+		}
+	}
+	for _, want := range []string{"Jig · 交互 TUI", "会话 a-session", "paused", "已提交的会话消息", "Tab导航", "> "} {
+		if !strings.Contains(view, want) {
+			t.Errorf("narrow view missing %q: %s", want, view)
+		}
+	}
+}
+
+func TestHelpPageFitsShortTerminalHeights(t *testing.T) {
+	for height := 12; height <= 18; height++ {
+		m := model{
+			state:  session.Session{ID: "session-a", Revision: 2, Status: "ready"},
+			input:  textinputModelForTest(),
+			page:   pageHelp,
+			width:  48,
+			height: height,
+			status: "会话已打开",
+		}
+		m.syncViewport()
+		view := m.View()
+		if rows := strings.Count(view, "\n") + 1; rows > height {
+			t.Errorf("help view uses %d rows in a %d-row terminal: %s", rows, height, view)
 		}
 	}
 }

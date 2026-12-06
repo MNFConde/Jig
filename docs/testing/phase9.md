@@ -20,3 +20,11 @@ updated: 2026-12-06
 开工时的实现对照：`core.Service.RecentSessions` 委托 `session.Store.RecentSessions`，目前只返回最近创建的 20 条；TUI `/sessions` 对远程模式明确提示列表不可用。`web/http.go` 当前提供 `POST /api/v1/sessions`、按 ID 查询、会话工作流快照、消息/推进/恢复、事件批次/流及工作流校验和发布，没有会话集合、活跃工作流或安全运行配置读取路由。核心已有 `ActiveWorkflow`，CLI 的 `workflow active` 可调用，但远程适配尚未提供该查询。代码位置分别见 [`core/service.go`](../../core/service.go)、[`session/store.go`](../../session/store.go)、[`tui/tui.go`](../../tui/tui.go)、[`web/http.go`](../../web/http.go) 和 [`cmd/jig/main.go`](../../cmd/jig/main.go)。
 
 本阶段未修改 Go 实现，因此仅测量阶段起点覆盖率；README `make check` 和阶段末覆盖率由 9-G 运行并记录。下一组为 9-B 首页、导航、帮助、返回路径及窄终端布局。
+
+## 9-B 首页与导航
+
+2026-12-06 完成执行清单 9.2。TUI 增加统一首页，以及会话、工作流、设置和帮助分区；`Tab` 聚焦导航，方向键选择，`1`–`3` 直达，`Enter` 打开，`Esc` 返回，`F1` 和 `/help` 打开帮助。菜单导航不会清除输入草稿，普通输入状态下左右方向键仍由文本框处理。`/new`、`/sessions`、`/switch ID` 和 `/open ID` 的 backend 调用保持原路径，并从任意分区进入会话页。
+
+窄屏布局按终端列宽截断中文和长路径，低行数时压缩会话抬头与流程图，继续展示页面/会话、状态、滚动记录、输入及操作提示。会话初始化时明确显示读取状态，并暂不接收会被丢弃的输入。工作流管理与设置当前仅给出清晰的未开放提示，并指向现有 CLI/配置来源；没有提前声称后续步骤尚未交付的行为。
+
+Linux x86_64、Go `1.27.4`：`go test ./tui` 通过，覆盖菜单导航、帮助返回、草稿保留、左方向键插入、文本命令和 backend 列表/切换行为，以及 48 列终端布局和帮助页 12–18 行高度。`make check-go`（格式检查、`go vet ./...`、`go test ./...`）通过。阶段末 `make check`、覆盖率目标（至少 77.1%）及真实终端体验留给 9-G；阶段 8 人工终端和真实模型补验仍按原安排留在阶段 9 后。

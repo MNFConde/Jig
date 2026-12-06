@@ -61,6 +61,18 @@ type sessionsMsg struct {
 	generation uint64
 }
 
+type page int
+
+const (
+	pageHome page = iota
+	pageSessions
+	pageWorkflow
+	pageSettings
+	pageHelp
+)
+
+var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
+
 type model struct {
 	ctx          context.Context
 	backend      Backend
@@ -89,6 +101,10 @@ type model struct {
 	newSession   bool
 	demoAllowed  bool
 	modelAllowed bool
+	page         page
+	previousPage page
+	navFocused   bool
+	navSelection int
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -194,7 +210,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.input.Width = max(20, msg.Width-4)
+		m.input.Width = max(1, msg.Width-4)
 		m.syncViewport()
 		return m, nil
 	case loadedMsg:
@@ -406,6 +422,72 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		}
+		if msg.Type == tea.KeyF1 {
+			m.showHelp()
+			return m, m.input.Focus()
+		}
+		if msg.Type == tea.KeyTab {
+			m.navFocused = !m.navFocused
+			if m.navFocused {
+				m.input.Blur()
+				m.syncViewport()
+				return m, nil
+			}
+			m.syncViewport()
+			return m, m.input.Focus()
+		}
+		if msg.Type == tea.KeyEsc {
+			if m.page == pageHelp {
+				m.setPage(m.previousPage)
+				return m, m.input.Focus()
+			} else if m.page != pageHome {
+				m.setPage(pageHome)
+			} else if m.navFocused {
+				m.navFocused = false
+				m.syncViewport()
+				return m, m.input.Focus()
+			} else {
+				m.navFocused = true
+				m.input.Blur()
+				m.syncViewport()
+			}
+			return m, nil
+		}
+		if m.navFocused {
+			switch msg.Type {
+			case tea.KeyUp, tea.KeyLeft:
+				m.navSelection = (m.navSelection + len(navigationPages) - 1) % len(navigationPages)
+				m.syncViewport()
+				return m, nil
+			case tea.KeyDown, tea.KeyRight:
+				m.navSelection = (m.navSelection + 1) % len(navigationPages)
+				m.syncViewport()
+				return m, nil
+			case tea.KeyEnter:
+				m.setPage(navigationPages[m.navSelection])
+				return m, m.input.Focus()
+			case tea.KeyRunes:
+				switch string(msg.Runes) {
+				case "1", "2", "3":
+					selection := int(msg.Runes[0] - '1')
+					m.navSelection = selection
+					m.setPage(navigationPages[selection])
+					return m, m.input.Focus()
+				case "h", "H", "0":
+					m.setPage(pageHome)
+					return m, m.input.Focus()
+				case "?":
+					m.showHelp()
+					return m, m.input.Focus()
+				}
+			}
+		}
+		if m.loading && m.state.ID == "" {
+			if msg.Type == tea.KeyEnter {
+				m.status = "会话正在读取，请稍候"
+			}
+			return m, nil
+		}
 		if msg.Type == tea.KeyEnter {
 			text := strings.TrimSpace(m.input.Value())
 			m.input.Reset()
@@ -427,6 +509,31 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(message)
 	return m, cmd
+}
+
+func (m *model) setPage(next page) {
+	if next == pageHelp {
+		m.showHelp()
+		return
+	}
+	m.page = next
+	m.navFocused = false
+	for i, item := range navigationPages {
+		if item == next {
+			m.navSelection = i
+			break
+		}
+	}
+	m.syncViewport()
+}
+
+func (m *model) showHelp() {
+	if m.page != pageHelp {
+		m.previousPage = m.page
+	}
+	m.page = pageHelp
+	m.navFocused = false
+	m.syncViewport()
 }
 
 func (m *model) submit(text string) tea.Cmd {
@@ -466,6 +573,7 @@ func (m *model) submit(text string) tea.Cmd {
 			id, revision := m.state.ID, m.state.Revision
 			return m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
 		case "/new":
+			m.setPage(pageSessions)
 			m.newSession = true
 			m.modelAllowed = false
 			m.demoAllowed = false
@@ -481,6 +589,7 @@ func (m *model) submit(text string) tea.Cmd {
 				m.status = "用法：/switch SESSION_ID"
 				return nil
 			}
+			m.setPage(pageSessions)
 			id := fields[1]
 			m.newSession = false
 			m.inFlight = false
@@ -514,6 +623,7 @@ func (m *model) submit(text string) tea.Cmd {
 				return m.backend.Confirm(m.ctx, id, revision, key, parsed)
 			})
 		case "/sessions":
+			m.setPage(pageSessions)
 			lister, ok := m.backend.(interface {
 				RecentSessions(context.Context) ([]session.Session, error)
 			})
@@ -529,8 +639,7 @@ func (m *model) submit(text string) tea.Cmd {
 		case "/failure":
 			return m.failure()
 		case "/help":
-			m.log = append(m.log, "命令：/demo 确认离线演示；/model 确认工作流绑定模型；ready 状态输入任务即可开始；暂停时 Enter 继续；普通文本追加消息；/run 推进一步；/continue 继续；/new 新会话；/sessions 查看会话；/switch ID 切换；/failure 查看恢复选项；/confirm KEY JSON；/retry [KEY]；Ctrl+C 退出。")
-			m.syncViewport()
+			m.showHelp()
 			return nil
 		default:
 			m.status = "未知命令：" + fields[0] + "（输入 /help 查看）"
@@ -567,49 +676,212 @@ type failureMsg struct {
 }
 
 func (m *model) View() string {
-	if m.loading && m.state.ID == "" {
-		return "Jig · 交互 TUI\n\n" + m.status + "\n"
-	}
 	var b strings.Builder
-	b.WriteString(headingStyle.Render("Jig · 交互 TUI"))
-	b.WriteString("\n")
+	pageTitle := "Jig · 交互 TUI · " + m.pageName()
+	if m.loading && m.state.ID == "" {
+		b.WriteString(headingStyle.Render(fitText(pageTitle, m.width)))
+		b.WriteByte('\n')
+		b.WriteString(mutedStyle.Render(fitText(m.status, m.width)))
+		b.WriteByte('\n')
+		b.WriteString(m.navigationView())
+		b.WriteByte('\n')
+		for _, line := range m.pageContent() {
+			b.WriteString(mutedStyle.Render(fitText(line, m.width)))
+			b.WriteByte('\n')
+		}
+		b.WriteString(mutedStyle.Render(fitText("会话读取期间输入暂不可用。", m.width)))
+		b.WriteByte('\n')
+		b.WriteString(mutedStyle.Render(fitText(m.footerHint(), m.width)))
+		return b.String()
+	}
+	b.WriteString(headingStyle.Render(fitText(pageTitle, m.width)))
+	b.WriteByte('\n')
+	compact := m.compactLayout()
 	if m.state.ID != "" {
-		fmt.Fprintf(&b, "会话 %s  ·  %-18s revision %d  ·  工作流 %s\n", m.state.ID, m.state.Status, m.state.Revision, shortVersion(m.state.WorkflowVersion))
-		dir := m.state.WorkDir
-		if dir == "" {
-			dir = "未知（服务端未提供）"
+		if compact {
+			line := fmt.Sprintf("会话 %s · %s · revision %d", m.state.ID, m.state.Status, m.state.Revision)
+			b.WriteString(fitText(line, m.width))
+			b.WriteByte('\n')
+		} else {
+			line := fmt.Sprintf("会话 %s  ·  %-18s revision %d  ·  工作流 %s", m.state.ID, m.state.Status, m.state.Revision, shortVersion(m.state.WorkflowVersion))
+			b.WriteString(fitText(line, m.width))
+			b.WriteByte('\n')
+			dir := m.state.WorkDir
+			if dir == "" {
+				dir = "未知（服务端未提供）"
+			}
+			modelStatus := "离线演示（固定响应，非真实模型）"
+			if m.definition.Model != nil {
+				modelStatus = "OpenAI 兼容模型 · " + m.definition.Model.Model
+			}
+			b.WriteString(fitText(fmt.Sprintf("工作目录 %s  ·  模型 %s", dir, modelStatus), m.width))
+			b.WriteByte('\n')
 		}
-		modelStatus := "离线演示（固定响应，非真实模型）"
-		if m.definition.Model != nil {
-			modelStatus = "OpenAI 兼容模型 · " + m.definition.Model.Model
+	}
+	if m.showCurrentStep() {
+		if step, total, title := m.currentStep(); total > 0 {
+			line := fmt.Sprintf("当前步骤 %d/%d · %s", step, total, title)
+			b.WriteString(fitText(line, m.width))
+			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "工作目录 %s  ·  模型 %s\n", dir, modelStatus)
 	}
-	if step, total, title := m.currentStep(); total > 0 {
-		fmt.Fprintf(&b, "当前步骤 %d/%d · %s\n", step, total, title)
-	}
+	status := m.status
 	if m.state.Status == "paused" {
-		b.WriteString("已暂停 · 按 Enter 继续 · ")
+		status = "已暂停 · 按 Enter 继续 · " + status
 	}
-	b.WriteString(mutedStyle.Render(m.status))
-	b.WriteString("\n\n")
-	b.WriteString(m.graphView())
-	b.WriteString("\n")
+	b.WriteString(mutedStyle.Render(fitText(status, m.width)))
+	b.WriteByte('\n')
+	if !compact {
+		b.WriteByte('\n')
+	}
+	b.WriteString(m.navigationView())
+	b.WriteByte('\n')
+	for _, line := range m.pageContent() {
+		b.WriteString(mutedStyle.Render(fitText(line, m.width)))
+		b.WriteByte('\n')
+	}
+	if !compact {
+		b.WriteByte('\n')
+	}
+	if m.showGraph() {
+		b.WriteString(m.graphView())
+		b.WriteByte('\n')
+		if !compact {
+			b.WriteByte('\n')
+		}
+	}
 	if m.viewport.Height > 0 {
 		b.WriteString(m.viewport.View())
 	} else {
 		b.WriteString(strings.Join(m.log, "\n"))
 	}
-	b.WriteString("\n\n")
+	if !compact {
+		b.WriteString("\n\n")
+	} else {
+		b.WriteByte('\n')
+	}
 	b.WriteString(m.input.View())
 	b.WriteString("\n")
-	b.WriteString(mutedStyle.Render("/run /continue /new /sessions /switch ID /demo /model /failure /retry /confirm /help · ↑↓ 滚动 · Ctrl+C 退出"))
+	b.WriteString(mutedStyle.Render(fitText(m.footerHint(), m.width)))
 	return b.String()
+}
+
+func (m *model) pageName() string {
+	switch m.page {
+	case pageSessions:
+		return "会话"
+	case pageWorkflow:
+		return "工作流"
+	case pageSettings:
+		return "设置"
+	case pageHelp:
+		return "帮助"
+	default:
+		return "首页"
+	}
+}
+
+func (m *model) navigationView() string {
+	items := []string{"[1] 会话", "[2] 工作流", "[3] 设置"}
+	if m.navFocused {
+		items[m.navSelection] = "▶ " + items[m.navSelection]
+	} else {
+		for i, item := range navigationPages {
+			if item == m.page {
+				items[i] = "› " + items[i]
+			}
+		}
+	}
+	return fitText("导航  "+strings.Join(items, "  "), m.width)
+}
+
+func (m *model) pageContent() []string {
+	switch m.page {
+	case pageSessions:
+		return []string{"/new 新建 · /sessions 查看最近会话 · /switch ID 或 /open ID 切换"}
+	case pageWorkflow:
+		return []string{"工作流管理入口尚未开放；可在终端运行 `jig workflow active` 查看活跃定义。"}
+	case pageSettings:
+		return []string{"设置入口尚未开放；当前配置由启动参数或 JIG_ 环境变量提供。"}
+	case pageHelp:
+		return []string{
+			"Tab 聚焦导航；↑↓ 选择，1–3 直达，Enter 打开；Esc 返回首页。",
+			"F1 或 /help 打开帮助；从帮助按 Esc 返回打开前的页面。",
+			"常用：/new、/sessions、/switch ID、/open ID、/run、/continue。",
+			"失败恢复：/failure、/confirm KEY JSON、/retry [KEY]；选择：/demo、/model。",
+			"输入普通文本开始任务；暂停时空输入后按 Enter 继续；Ctrl+C 退出。",
+		}
+	default:
+		return []string{"输入任务开始；用 Tab 选择会话、工作流或设置。"}
+	}
+}
+
+func (m *model) footerHint() string {
+	if m.navFocused {
+		return "↑↓选择 · 1–3直达 · Enter打开 · Tab输入 · Esc返回"
+	}
+	if m.width > 0 && m.width <= 56 {
+		return "Tab导航 · F1帮助 · /help命令 · Ctrl+C退出"
+	}
+	return "Tab 导航 · ↑↓ 选择 · Enter 打开 · F1 帮助 · Esc 返回 · Ctrl+C 退出"
+}
+
+func (m *model) showGraph() bool {
+	return m.page == pageHome || m.page == pageSessions || m.page == pageWorkflow
+}
+
+func (m *model) compactLayout() bool {
+	if m.height <= 0 {
+		return false
+	}
+	normalRows := 8 + len(m.pageContent())
+	if m.showGraph() {
+		normalRows += 2 // graph spacer and at least one graph row
+	}
+	if m.state.ID != "" {
+		normalRows += 2
+	}
+	if _, total, _ := m.currentStep(); total > 0 {
+		normalRows++
+	}
+	normalRows++ // at least one conversation row
+	return m.height <= max(12, normalRows)
+}
+
+func (m *model) showCurrentStep() bool {
+	if m.compactLayout() {
+		return false
+	}
+	_, total, _ := m.currentStep()
+	return total > 0
+}
+
+func (m *model) fixedRows() int {
+	if m.compactLayout() {
+		// title, status, navigation, input and footer
+		rows := 5 + len(m.pageContent())
+		if m.state.ID != "" {
+			rows++
+		}
+		return rows
+	}
+	// title, status, navigation, separators, input and footer
+	rows := 8 + len(m.pageContent())
+	if m.showGraph() {
+		rows++
+	}
+	if m.state.ID != "" {
+		rows += 2
+	}
+	if m.showCurrentStep() {
+		rows++
+	}
+	return rows
 }
 
 func (m *model) graphView() string {
 	if len(m.definition.Nodes) == 0 {
-		return mutedStyle.Render("流程图暂不可用")
+		return mutedStyle.Render(fitText("流程图暂不可用", m.width))
 	}
 	current := ""
 	completed := make(map[string]bool)
@@ -629,26 +901,30 @@ func (m *model) graphView() string {
 		nodes[node.ID] = node
 	}
 	parts := make([]string, 0, len(m.definition.Edges))
+	nodeWidth := 0
+	if m.width > 0 {
+		nodeWidth = max(3, (m.width-3)/2)
+	}
 	for _, edge := range m.definition.Edges {
 		from, fromOK := nodes[edge.From]
 		to, toOK := nodes[edge.To]
 		if !fromOK || !toOK {
 			continue
 		}
-		parts = append(parts, nodeLabel(from, current, completed)+" → "+nodeLabel(to, current, completed))
+		parts = append(parts, nodeLabel(from, current, completed, nodeWidth)+" → "+nodeLabel(to, current, completed, nodeWidth))
 	}
-	allRows := append([]string{"流程（只读）"}, parts...)
+	allRows := append([]string{fitText("流程（只读）", m.width)}, parts...)
 	limit := m.graphRowLimit()
 	if len(allRows) <= limit {
 		return strings.Join(allRows, "\n")
 	}
 	hidden := len(allRows) - limit + 1
 	if limit <= 1 {
-		return fmt.Sprintf("流程（只读，已截断：隐藏 %d 条边）", len(parts))
+		return fitText(fmt.Sprintf("流程（只读，已截断：隐藏 %d 条边）", len(parts)), m.width)
 	}
 	visibleEdges := limit - 2
 	rows := append([]string(nil), allRows[:1+visibleEdges]...)
-	rows = append(rows, fmt.Sprintf("… 已截断，隐藏 %d 条边", hidden))
+	rows = append(rows, fitText(fmt.Sprintf("… 已截断，隐藏 %d 条边", hidden), m.width))
 	return strings.Join(rows, "\n")
 }
 
@@ -656,27 +932,20 @@ func (m *model) graphRowLimit() int {
 	if m.height <= 0 {
 		return 1 + len(m.definition.Edges)
 	}
-	// Keep the title, session header, current-step/status lines, input/footer,
-	// and one conversation row visible before allocating space to the graph.
-	reserved := 1 + 1 + 1 + 3 + 1
-	if m.state.ID != "" {
-		reserved += 2
-	}
-	if _, total, _ := m.currentStep(); total > 0 {
-		reserved++
-	}
-	return max(1, m.height-reserved)
+	// Leave at least one row for the conversation viewport.
+	return max(1, m.height-m.fixedRows()-1)
 }
 
-func nodeLabel(node workflow.Node, current string, completed map[string]bool) string {
-	label := node.ID + "(" + node.Kind + ")"
+func nodeLabel(node workflow.Node, current string, completed map[string]bool, width int) string {
+	label := "· " + node.ID + "(" + node.Kind + ")"
 	if node.ID == current {
-		return activeStyle.Render("▶ " + label)
+		label = "▶ " + node.ID + "(" + node.Kind + ")"
+		return activeStyle.Render(fitText(label, width))
 	}
 	if completed[node.ID] {
-		return "✓ " + label
+		label = "✓ " + node.ID + "(" + node.Kind + ")"
 	}
-	return "· " + label
+	return fitText(label, width)
 }
 
 func (m *model) currentStep() (int, int, string) {
@@ -740,18 +1009,35 @@ func (m *model) rebuildLog() {
 
 func (m *model) syncViewport() {
 	if m.width > 0 && m.height > 0 {
-		m.viewport.Width = m.width - 2
-		graphRows := strings.Count(m.graphView(), "\n") + 1
-		fixedRows := 1 + 1 + 1 + graphRows + 4 // title, status, spacing, graph, viewport separators, input, and footer
-		if m.state.ID != "" {
-			fixedRows += 2
+		m.viewport.Width = max(1, m.width-2)
+		graphRows := 0
+		if m.showGraph() {
+			graphRows = strings.Count(m.graphView(), "\n") + 1
 		}
-		if _, total, _ := m.currentStep(); total > 0 {
-			fixedRows++
-		}
-		m.viewport.Height = max(1, m.height-fixedRows)
+		m.viewport.Height = max(1, m.height-m.fixedRows()-graphRows)
 	}
 	m.rebuildLog()
+}
+
+func fitText(text string, width int) string {
+	if width <= 0 || lipgloss.Width(text) <= width {
+		return text
+	}
+	if width == 1 {
+		return "…"
+	}
+	var b strings.Builder
+	columns := 0
+	for _, r := range text {
+		runeWidth := lipgloss.Width(string(r))
+		if columns+runeWidth > width-1 {
+			break
+		}
+		b.WriteRune(r)
+		columns += runeWidth
+	}
+	b.WriteRune('…')
+	return b.String()
 }
 
 func renderEvent(event session.Event) string {
