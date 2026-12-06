@@ -697,8 +697,9 @@ def failure_retry_acceptance(binary, db, workflow_path, model_url, root):
         terminal.drain("可恢复操作：retry", 10, "failure recovery options")
         terminal.send("/retry\r")
         terminal.drain("重试授权完成：ready", 10, "explicit retry authorization")
+        retry_start = len(terminal.output)
         terminal.send("/run\r")
-        terminal.drain("推进完成：paused", 40, "retried first step pause")
+        terminal.drain("paused", 40, "retried first step pause", since=retry_start)
         terminal.send("/continue\r")
         terminal.drain(f"会话 {session['session_id']}  ·  completed", 45, "explicit retry completion")
     finally:
