@@ -118,10 +118,12 @@ def first_start_acceptance(binary, root, model_url):
     work = root / "stage9-first-start-work"
     work.mkdir()
     env = clean_env()
-    env.update(JIG_MODEL="jig-phase9-first-start", JIG_MODEL_BASE_URL=model_url)
+    # Keep the model name short enough to remain visible beside the long workdir
+    # path in Windows ConPTY's narrower default viewport.
+    env.update(JIG_MODEL="p9-first", JIG_MODEL_BASE_URL=model_url)
     terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
-        terminal.drain("OpenAI 兼容模型 · jig-phase9-first-start", 20, "first-start model reuse")
+        terminal.drain("OpenAI 兼容模型 · p9-first", 20, "first-start model reuse")
         start = len(terminal.output)
         terminal.send("阶段九首次启动中文任务\r")
         terminal.drain("推进完成：paused", 60, "first-start task pause", since=start)
