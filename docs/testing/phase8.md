@@ -45,6 +45,10 @@ Linux x86_64、Go 1.27.4：`make check-go` 通过；`go test ./tui ./core -run '
 真实模型、真实终端中的退出/重启及三平台原生行为尚未验证；远程会话发现尚未实现。8.9 的本地日常交互已实现；8.10 的真实进程退出恢复尚未验证，保持未完成，不能以局部测试代替完整验收。
 
 
+## 8-F 验收口径（2026-12-06 调整）
+
+以三平台原生候选发布包、PTY/ConPTY 和可复现自动化场景覆盖首次启动、模型环境复用或配置、离线演示、直接任务与恢复，并结合核心测试验证缺失凭据、不可写目录、旧库迁移及并发发布；阶段覆盖率须至少 74.5%，最终提交的原生矩阵及独立审查仍须通过。真实终端人工抽查和真实模型服务验收调整为[阶段 9 后事项](../../todo.todo)，不能宣称已通过；下面历史记录保留当时范围，后续结果以新增记录为准。
+
 ## 8-F：阶段验收进行中
 
 2026-12-06，Linux x86_64、Debian 内核 6.12.118、Go 1.27.4。`make check-coverage` 通过，整体 **75.1%**，比阶段起点 72.5% 提高 **2.6 个百分点**，超过 74.5% 目标；口径不包括单独构建的 CLI 子进程。新测试覆盖 CLI 的工作流、消息、检查点、压缩与恢复，模型 401 后的诊断及显式重试，本地 TUI 后端持久事件订阅与恢复，以及服务和编辑器停止后的监听释放。`go test -race ./cmd/jig ./tui -run 'TestCLIServerLifecycle|TestLocalBackendSessionResumeAndSubscription' -count=1` 通过。
@@ -54,3 +58,9 @@ Linux x86_64、Go 1.27.4：`make check-go` 通过；`go test ./tui ./core -run '
 工作区所在挂载不支持 pnpm 符号链接；在 `/tmp/jig-phase8f-check` 的源码副本使用 `corepack pnpm` 11.25.0 安装依赖，并运行 `make check PNPM='corepack pnpm'` 和 `make package PNPM='corepack pnpm'`，均通过。Linux 归档解压后的程序由 PTY 驱动：空目录选择离线演示和有效环境配置复用，均显示工作目录与模型状态且测试凭据未出现在输出或数据库；另显式发布双步骤固定响应示例，输入任务进入 paused，退出后用原会话 ID 重启并空输入继续至 completed。以上为自动化 PTY，并非人工真实终端或真实模型验收。旧库迁移、不可写路径和并发发布的自动化证据分别见 8-B、8-C。
 
 **尚未完成**：Windows/macOS 本阶段原生发布包及真实终端验证、Linux 人工真实终端抽查、可用真实模型及凭据下的完整任务验证、独立审查和最终提交的三项 CI。8.11 与阶段 8 保持未完成；交叉构建、模拟服务及 PTY 不能代替这些验收。
+
+### 调整后的自动化验收
+
+阶段 8 自动化按新口径继续执行，人工真实终端和真实模型补充验收已列入阶段 9 后，不表示通过。新增 `examples/phase8-pty-e2e.py` 并接入 `Native release acceptance` 的三平台候选包：在空工作目录和可执行文件旁默认数据库条件下，以缺失凭据触发引导并选择离线演示、直接输入任务；另用本机模拟 OpenAI 兼容服务和环境配置直接开始任务、暂停、退出进程、重开原会话并继续，核对绑定版本及凭据不出现在终端和数据库。配合已有原生发布包测试、核心的不可写目录、迁移和并发初始化/发布测试覆盖其余边界。模型服务为模拟服务，不证明真实服务可用。
+
+Linux 本机运行 `python3 -B examples/phase8-pty-e2e.py --binary <解压后的候选包>/jig` 通过；`python3 -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py` 通过，终端适配器单元测试不代替 Windows ConPTY 原生执行。`make check-coverage` 重新测得 75.1%，较 72.5% 提高 2.6 个百分点；完整检查及 Linux 发布包测试在支持符号链接的 Linux 本地副本执行。Windows/macOS 新场景尚待最终提交原生 CI 执行；在原生矩阵和独立审查结果确认前，8.11 及阶段 8 保持未完成。
