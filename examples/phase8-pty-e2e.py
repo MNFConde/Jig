@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise stage 8 onboarding with an installed package on native PTY/ConPTY."""
 import argparse
+from contextlib import closing
 import importlib.util
 import os
 from pathlib import Path
@@ -72,7 +73,7 @@ def main(binary):
         finally:
             transcript = terminal.text()
             finish(terminal)
-        with sqlite3.connect(model_db) as conn:
+        with closing(sqlite3.connect(model_db)) as conn:
             sid, status, version = conn.execute("select session_id,status,workflow_version from sessions").fetchone()
         if status != "paused":
             raise RuntimeError(f"expected durable pause, got {status}")
@@ -86,7 +87,7 @@ def main(binary):
             finish(terminal)
             server.shutdown()
             server.server_close()
-        with sqlite3.connect(model_db) as conn:
+        with closing(sqlite3.connect(model_db)) as conn:
             status, resumed_version = conn.execute("select status,workflow_version from sessions where session_id=?", (sid,)).fetchone()
         if status != "completed" or version != resumed_version:
             raise RuntimeError(f"resumed session status={status}, version={resumed_version}, original={version}")
