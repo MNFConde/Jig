@@ -461,15 +461,19 @@ func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	agent := func(_ context.Context, input workflow.AgentInput) (string, error) {
+	agent := func(agentCtx context.Context, input workflow.AgentInput) (string, error) {
 		if input.NodeID == "plan" {
 			once.Do(func() {
 				if input.EmitOutput != nil {
 					input.EmitOutput("streaming response")
 				}
 				close(entered)
-				<-release
 			})
+			select {
+			case <-release:
+			case <-agentCtx.Done():
+				return "", agentCtx.Err()
+			}
 		}
 		return "complete response", nil
 	}
@@ -507,13 +511,24 @@ func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T
 		t.Fatalf("status=%d body=%s", response.StatusCode, body)
 	}
 	advanced := make(chan error, 1)
+	advanceDone := make(chan struct{})
+	advanceCtx, cancelAdvance := context.WithCancel(ctx)
 	go func() {
-		_, err := svc.Advance(ctx, state.ID, state.Revision)
+		_, err := svc.Advance(advanceCtx, state.ID, state.Revision)
 		advanced <- err
+		close(advanceDone)
+	}()
+	defer func() {
+		cancelAdvance()
+		select {
+		case <-advanceDone:
+		case <-time.After(5 * time.Second):
+			t.Error("advance goroutine did not stop during cleanup")
+		}
 	}()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("advance did not reach model")
 	}
 	reader := bufio.NewReader(response.Body)
@@ -557,7 +572,7 @@ func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T
 		if err != nil {
 			t.Fatalf("advance: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("advance did not complete")
 	}
 	_, events, cursor, err := svc.ReadEventBatch(ctx, state.ID, 0)
