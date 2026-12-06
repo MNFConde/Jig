@@ -78,43 +78,54 @@ const (
 var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
 
 type model struct {
-	ctx          context.Context
-	backend      Backend
-	workDir      string
-	initialID    string
-	state        session.Session
-	definition   workflow.Definition
-	events       []session.Event
-	cursor       int64
-	input        textinput.Model
-	viewport     viewport.Model
-	width        int
-	height       int
-	log          []string
-	partial      strings.Builder
-	partialOp    string
-	streamLost   bool
-	activeNode   string
-	activeStep   int
-	loading      bool
-	inFlight     bool
-	status       string
-	cancelWatch  func()
-	stream       <-chan StreamItem
-	generation   uint64
-	newSession   bool
-	demoAllowed  bool
-	modelAllowed bool
-	page         page
-	previousPage page
-	navFocused   bool
-	navSelection int
-	sessions     []session.SessionSummary
-	sessionNext  string
-	sessionPages []string
-	sessionIndex int
-	sessionBusy  bool
-	recovery     []string
+	ctx                      context.Context
+	backend                  Backend
+	workDir                  string
+	initialID                string
+	state                    session.Session
+	definition               workflow.Definition
+	activeWorkflow           workflow.Definition
+	activeWorkflowLoaded     bool
+	activeWorkflowLoading    bool
+	activeWorkflowRequest    uint64
+	activeWorkflowError      string
+	workflowDraft            []byte
+	workflowDraftSource      string
+	workflowDraftVersion     string
+	workflowValidatedVersion string
+	workflowDiagnostic       string
+	workflowBusy             bool
+	events                   []session.Event
+	cursor                   int64
+	input                    textinput.Model
+	viewport                 viewport.Model
+	width                    int
+	height                   int
+	log                      []string
+	partial                  strings.Builder
+	partialOp                string
+	streamLost               bool
+	activeNode               string
+	activeStep               int
+	loading                  bool
+	inFlight                 bool
+	status                   string
+	cancelWatch              func()
+	stream                   <-chan StreamItem
+	generation               uint64
+	newSession               bool
+	demoAllowed              bool
+	modelAllowed             bool
+	page                     page
+	previousPage             page
+	navFocused               bool
+	navSelection             int
+	sessions                 []session.SessionSummary
+	sessionNext              string
+	sessionPages             []string
+	sessionIndex             int
+	sessionBusy              bool
+	recovery                 []string
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -150,6 +161,9 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 		m.cancelWatch = nil
 	}
 	m.sessionBusy = false
+	m.workflowBusy = false
+	m.activeWorkflowLoading = false
+	m.activeWorkflowRequest++
 	m.generation++
 	generation := m.generation
 	return func() tea.Msg {
@@ -334,6 +348,9 @@ func (m *model) perform(name string, action func() (session.Session, error)) tea
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if handled, cmd := m.updateWorkflowMessage(message); handled {
+		return m, cmd
+	}
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -634,6 +651,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.input.Focus()
 					return m, m.loadSessions("first", "")
 				}
+				if next == pageWorkflow {
+					return m, tea.Batch(m.refreshActiveWorkflow(), m.input.Focus())
+				}
 				return m, m.input.Focus()
 			case tea.KeyRunes:
 				switch string(msg.Runes) {
@@ -644,6 +664,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					if selection == 0 {
 						m.input.Focus()
 						return m, m.loadSessions("first", "")
+					}
+					if selection == 1 {
+						return m, tea.Batch(m.refreshActiveWorkflow(), m.input.Focus())
 					}
 					return m, m.input.Focus()
 				case "h", "H", "0":
@@ -738,7 +761,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history")) {
+	if m.newSession && m.demoAllowed && m.definition.Model != nil && !m.modelAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow")) {
 		m.status = "当前工作流绑定真实模型；输入 /model 确认使用，或退出并恢复默认工作流"
 		return nil
 	}
@@ -749,7 +772,7 @@ func (m *model) submit(text string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history")) {
+	if m.newSession && m.definition.Model == nil && !m.demoAllowed && (len(fields) == 0 || (fields[0] != "/help" && fields[0] != "/sessions" && fields[0] != "/switch" && fields[0] != "/open" && fields[0] != "/new" && fields[0] != "/find" && fields[0] != "/history" && fields[0] != "/workflow")) {
 		m.status = "工作流使用固定响应；输入 /demo 选择离线演示"
 		return nil
 	}
@@ -834,6 +857,60 @@ func (m *model) submit(text string) tea.Cmd {
 		case "/find":
 			query := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
 			return m.loadSessions("find", query)
+		case "/workflow":
+			m.setPage(pageWorkflow)
+			if len(fields) == 1 {
+				return m.refreshActiveWorkflow()
+			}
+			switch fields[1] {
+			case "active", "refresh":
+				if len(fields) != 2 {
+					m.status = "用法：/workflow refresh"
+					return nil
+				}
+				return m.refreshActiveWorkflow()
+			case "load":
+				path, err := workflowPathArgument(strings.TrimSpace(strings.TrimPrefix(text, "/workflow load")))
+				if err != nil {
+					m.status = err.Error()
+					return nil
+				}
+				return m.loadWorkflowDraft(path)
+			case "use":
+				if len(fields) != 3 {
+					m.status = "用法：/workflow use active|session"
+					return nil
+				}
+				m.copyWorkflowToDraft(fields[2])
+				m.syncViewport()
+				return nil
+			case "validate", "publish":
+				if len(fields) != 2 {
+					m.status = "用法：/workflow validate|publish"
+					return nil
+				}
+				return m.runWorkflowOperation(fields[1])
+			case "discard":
+				if len(fields) != 2 {
+					m.status = "用法：/workflow discard"
+					return nil
+				}
+				if m.workflowBusy {
+					m.status = "工作流操作正在进行，暂不能丢弃草稿"
+					return nil
+				}
+				m.workflowDraft = nil
+				m.workflowDraftSource = ""
+				m.workflowDraftVersion = ""
+				m.workflowValidatedVersion = ""
+				m.workflowDiagnostic = ""
+				m.status = "已显式丢弃工作流草稿"
+				m.syncViewport()
+				return nil
+			default:
+				m.status = "用法：/workflow [refresh|load PATH|use active|session|validate|publish|discard]"
+				return nil
+			}
 		case "/history":
 			if m.state.ID == "" {
 				m.status = "当前没有可刷新的会话历史"
@@ -1036,14 +1113,14 @@ func (m *model) pageContent() []string {
 		}
 		return lines
 	case pageWorkflow:
-		return []string{"工作流管理入口尚未开放；可在终端运行 `jig workflow active` 查看活跃定义。"}
+		return m.workflowPageContent()
 	case pageSettings:
 		return []string{"设置入口尚未开放；当前配置由启动参数或 JIG_ 环境变量提供。"}
 	case pageHelp:
 		return []string{
 			"Tab 聚焦导航；↑↓ 选择，1–3 直达，Enter 打开；Esc 返回首页。",
 			"F1 或 /help 打开帮助；从帮助按 Esc 返回打开前的页面。",
-			"会话：/new、/sessions [next|prev]、↑↓选择、Enter 打开、/find 关键词、/history 刷新、/switch ID；历史按序号，临时流断线丢弃。",
+			"会话：/new、/sessions、/find、/switch ID、/history；工作流：/workflow [命令]。",
 			"失败恢复：/failure、/confirm KEY JSON、/retry [KEY]；选择：/demo、/model。",
 			"输入普通文本开始任务；暂停时空输入后按 Enter 继续；Ctrl+C 退出。",
 		}
@@ -1063,6 +1140,9 @@ func (m *model) footerHint() string {
 }
 
 func (m *model) showGraph() bool {
+	if m.page == pageWorkflow && m.height > 0 && m.height <= 12 {
+		return false
+	}
 	return m.page == pageHome || m.page == pageSessions || m.page == pageWorkflow
 }
 
@@ -1085,7 +1165,7 @@ func (m *model) compactLayout() bool {
 }
 
 func (m *model) showCurrentStep() bool {
-	if m.compactLayout() {
+	if m.page == pageWorkflow || m.compactLayout() {
 		return false
 	}
 	_, total, _ := m.currentStep()
@@ -1116,32 +1196,43 @@ func (m *model) fixedRows() int {
 }
 
 func (m *model) graphView() string {
-	if len(m.definition.Nodes) == 0 {
+	definition := m.definition
+	title := "流程（只读）"
+	if m.page == pageWorkflow {
+		definition = workflow.Definition{}
+		title = "活跃工作流流程（只读）"
+		if m.activeWorkflowLoaded {
+			definition = m.activeWorkflow
+		}
+	}
+	if len(definition.Nodes) == 0 {
 		return mutedStyle.Render(fitText("流程图暂不可用", m.width))
 	}
 	current := ""
 	completed := make(map[string]bool)
-	for _, event := range m.events {
-		if event.NodeID != "" {
-			current = event.NodeID
+	if m.page != pageWorkflow {
+		for _, event := range m.events {
+			if event.NodeID != "" {
+				current = event.NodeID
+			}
+			if event.Type == "step_completed" {
+				completed[event.NodeID] = true
+			}
 		}
-		if event.Type == "step_completed" {
-			completed[event.NodeID] = true
+		if m.activeNode != "" {
+			current = m.activeNode
 		}
 	}
-	if m.activeNode != "" {
-		current = m.activeNode
-	}
-	nodes := make(map[string]workflow.Node, len(m.definition.Nodes))
-	for _, node := range m.definition.Nodes {
+	nodes := make(map[string]workflow.Node, len(definition.Nodes))
+	for _, node := range definition.Nodes {
 		nodes[node.ID] = node
 	}
-	parts := make([]string, 0, len(m.definition.Edges))
+	parts := make([]string, 0, len(definition.Edges))
 	nodeWidth := 0
 	if m.width > 0 {
 		nodeWidth = max(3, (m.width-3)/2)
 	}
-	for _, edge := range m.definition.Edges {
+	for _, edge := range definition.Edges {
 		from, fromOK := nodes[edge.From]
 		to, toOK := nodes[edge.To]
 		if !fromOK || !toOK {
@@ -1149,7 +1240,7 @@ func (m *model) graphView() string {
 		}
 		parts = append(parts, nodeLabel(from, current, completed, nodeWidth)+" → "+nodeLabel(to, current, completed, nodeWidth))
 	}
-	allRows := append([]string{fitText("流程（只读）", m.width)}, parts...)
+	allRows := append([]string{fitText(title, m.width)}, parts...)
 	limit := m.graphRowLimit()
 	if len(allRows) <= limit {
 		return strings.Join(allRows, "\n")
@@ -1226,6 +1317,11 @@ func (m *model) currentStep() (int, int, string) {
 }
 
 func (m *model) rebuildLog() {
+	if m.page == pageWorkflow {
+		m.viewport.SetContent(strings.Join(m.workflowLogLines(), "\n"))
+		m.viewport.GotoBottom()
+		return
+	}
 	lines := make([]string, 0, len(m.events)+len(m.log)+len(m.sessions)+1)
 	if m.page == pageSessions {
 		switch {

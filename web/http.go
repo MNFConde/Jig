@@ -36,6 +36,7 @@ func NewWithWorkDir(service *core.Service, workDir string) http.Handler {
 	a := &API{service: service, workDir: workDir}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)
+	mux.HandleFunc("GET /api/v1/workflows/active", a.activeWorkflow)
 	mux.HandleFunc("POST /api/v1/workflows/validate", a.workflow(false))
 	mux.HandleFunc("POST /api/v1/workflows/publish", a.workflow(true))
 	mux.HandleFunc("POST /api/v1/sessions", a.create)
@@ -103,7 +104,7 @@ func isLoopbackHost(host string) bool {
 }
 
 func routeExists(path string) bool {
-	if path == "/healthz" || path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" {
+	if path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" {
 		return true
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
@@ -112,7 +113,7 @@ func routeExists(path string) bool {
 		len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "events" && parts[5] == "stream"
 }
 func knownRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
+	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
 		return true
 	}
 	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
@@ -165,6 +166,18 @@ func (a *API) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Status string `json:"status"`
 	}{"ok"})
+}
+
+func (a *API) activeWorkflow(w http.ResponseWriter, r *http.Request) {
+	definition, err := a.service.ActiveWorkflow(r.Context())
+	if err != nil {
+		a.fail(w, session.Session{}, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		WorkflowVersion string              `json:"workflow_version"`
+		Definition      workflow.Definition `json:"definition"`
+	}{definition.Version, definition})
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, out any) error {

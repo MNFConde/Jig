@@ -36,6 +36,59 @@ func TestNewHTTPBackendValidatesAndNormalizesBaseURL(t *testing.T) {
 	}
 }
 
+func TestHTTPBackendWorkflowManagementUsesDefinitionPayload(t *testing.T) {
+	const definition = `{"schema_version":1,"start":"plan"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/workflows/active":
+			if r.Method != http.MethodGet {
+				t.Errorf("active workflow method = %s", r.Method)
+			}
+			_, _ = io.WriteString(w, `{"workflow_version":"active-v1","definition":{"schema_version":1,"start":"plan"}}`)
+		case "/api/v1/workflows/validate", "/api/v1/workflows/publish":
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("workflow request method/content type = %s/%q", r.Method, r.Header.Get("Content-Type"))
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read workflow request: %v", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Errorf("workflow request body is not JSON: %v", err)
+			}
+			if !strings.Contains(string(body), `"schema_version":1`) || strings.Contains(string(body), "client-file-path") {
+				t.Errorf("workflow request included unexpected data: %s", body)
+			}
+			status := "validated"
+			if r.URL.Path == "/api/v1/workflows/publish" {
+				status = "published"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"workflow_version": "workflow-v1", "status": status})
+		default:
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	backend, err := NewHTTPBackend(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	active, err := backend.ActiveWorkflow(ctx)
+	if err != nil || active.Version != "active-v1" || active.Start != "plan" {
+		t.Fatalf("active workflow = %+v err=%v", active, err)
+	}
+	if _, err := backend.ValidateWorkflow(ctx, []byte(definition)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.PublishWorkflow(ctx, []byte(definition)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHTTPBackendMethodsMatchSessionAPIContract(t *testing.T) {
 	const sessionID = "session-a"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

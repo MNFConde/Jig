@@ -216,6 +216,9 @@ func TestKeyboardNavigationHelpAndBackPreserveInput(t *testing.T) {
 	if m.page != pageWorkflow || m.navFocused {
 		t.Fatalf("keyboard selection opened page=%v navFocused=%t", m.page, m.navFocused)
 	}
+	if !m.input.Focused() {
+		t.Fatal("opening the workflow page did not return keyboard focus to the command input")
+	}
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyF1})
 	m = *updated.(*model)

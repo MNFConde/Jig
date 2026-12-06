@@ -52,6 +52,14 @@ type EventPager interface {
 	ReadEventPage(context.Context, string, int64, int) (session.Session, []session.Event, int64, error)
 }
 
+// WorkflowBackend exposes workflow management without coupling the session
+// interface to capabilities that older or test backends may not implement.
+type WorkflowBackend interface {
+	ActiveWorkflow(context.Context) (workflow.Definition, error)
+	ValidateWorkflow(context.Context, []byte) (core.Publication, error)
+	PublishWorkflow(context.Context, []byte) (core.Publication, error)
+}
+
 type LocalBackend struct{ Service *core.Service }
 
 func (b LocalBackend) ListSessions(ctx context.Context, limit int, cursor string) (session.SessionPage, error) {
@@ -89,6 +97,15 @@ func (b LocalBackend) ReadEventPage(ctx context.Context, id string, after int64,
 }
 func (b LocalBackend) Workflow(ctx context.Context, id string) (workflow.Definition, error) {
 	return b.Service.Workflow(ctx, id)
+}
+func (b LocalBackend) ActiveWorkflow(ctx context.Context) (workflow.Definition, error) {
+	return b.Service.ActiveWorkflow(ctx)
+}
+func (b LocalBackend) ValidateWorkflow(ctx context.Context, input []byte) (core.Publication, error) {
+	return core.ValidateWorkflow(ctx, input)
+}
+func (b LocalBackend) PublishWorkflow(ctx context.Context, input []byte) (core.Publication, error) {
+	return b.Service.PublishWorkflow(ctx, input)
 }
 func (b LocalBackend) Subscribe(ctx context.Context, id string, after int64) (<-chan StreamItem, func()) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -309,6 +326,28 @@ func (b *HTTPBackend) Workflow(ctx context.Context, id string) (workflow.Definit
 	err := b.request(ctx, http.MethodGet, sessionPath(id)+"/workflow", nil, &result)
 	result.Definition.Version = result.WorkflowVersion
 	return result.Definition, err
+}
+
+func (b *HTTPBackend) ActiveWorkflow(ctx context.Context) (workflow.Definition, error) {
+	var result struct {
+		WorkflowVersion string              `json:"workflow_version"`
+		Definition      workflow.Definition `json:"definition"`
+	}
+	err := b.request(ctx, http.MethodGet, "/api/v1/workflows/active", nil, &result)
+	result.Definition.Version = result.WorkflowVersion
+	return result.Definition, err
+}
+
+func (b *HTTPBackend) ValidateWorkflow(ctx context.Context, input []byte) (core.Publication, error) {
+	var result core.Publication
+	err := b.request(ctx, http.MethodPost, "/api/v1/workflows/validate", json.RawMessage(input), &result)
+	return result, err
+}
+
+func (b *HTTPBackend) PublishWorkflow(ctx context.Context, input []byte) (core.Publication, error) {
+	var result core.Publication
+	err := b.request(ctx, http.MethodPost, "/api/v1/workflows/publish", json.RawMessage(input), &result)
+	return result, err
 }
 
 func sessionPath(id string) string { return "/api/v1/sessions/" + url.PathEscape(id) }

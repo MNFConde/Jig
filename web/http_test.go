@@ -239,6 +239,57 @@ func TestWorkflowSnapshotUsesSessionPinnedVersion(t *testing.T) {
 	}
 }
 
+func TestActiveWorkflowReturnsCurrentDefinitionAndVersion(t *testing.T) {
+	svc, handler := testAPI(t)
+	request := func() struct {
+		WorkflowVersion string              `json:"workflow_version"`
+		Definition      workflow.Definition `json:"definition"`
+	} {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workflows/active", nil)
+		req.Host = "127.0.0.1"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body)
+		}
+		var got struct {
+			WorkflowVersion string              `json:"workflow_version"`
+			Definition      workflow.Definition `json:"definition"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	first := request()
+	if first.WorkflowVersion == "" || first.Definition.Version != "" || first.Definition.Steps[0] != "First change" {
+		t.Fatalf("active workflow response = %+v", first)
+	}
+
+	definition, err := os.ReadFile(filepath.Join("..", "examples", "two-step.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed workflow.Definition
+	if err := json.Unmarshal(definition, &changed); err != nil {
+		t.Fatal(err)
+	}
+	changed.Steps[0] = "new active definition"
+	updated, err := json.Marshal(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := svc.PublishWorkflow(context.Background(), updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := request()
+	if second.WorkflowVersion != publication.Version || second.Definition.Steps[0] != "new active definition" {
+		t.Fatalf("active workflow was not refreshed: publication=%+v response=%+v", publication, second)
+	}
+}
+
 func TestSSEIncludesTransientOutputWithoutAdvancingPersistentCursor(t *testing.T) {
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
