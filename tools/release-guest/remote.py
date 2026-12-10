@@ -59,9 +59,9 @@ def check_session(binary, base, client_cwd, workdir, expected):
         if not match:
             raise RuntimeError(f"new session ID not visible: {screen}")
         session_id = match.group(1)
-        terminal.send("/demo\r")
+        terminal.send("/demo\r\r")
         terminal.drain("已选择离线演示", 30, "offline demonstration confirmation")
-        terminal.send("/run\r")
+        terminal.send("/run\r\r")
         terminal.drain("completed", 90, "remote workflow completion")
         batch = fetch_json(f"{base}/api/v1/sessions/{session_id}/events")
         commands = [event for event in batch["events"] if event["type"] == "command"]

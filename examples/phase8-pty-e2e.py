@@ -30,7 +30,9 @@ def finish(terminal):
 
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="jig-stage8-") as temp:
-        root = Path(temp)
+        # Windows may provide an 8.3 temporary path while the process reports
+        # the same working directory using its long spelling.
+        root = Path(os.path.realpath(temp))
         install = root / "install"
         work = root / "empty-work"
         install.mkdir()
