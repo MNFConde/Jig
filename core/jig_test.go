@@ -370,7 +370,7 @@ func TestTypedModelFailureIsDurableAndExplicitlyRetryable(t *testing.T) {
 	workDir := t.TempDir()
 	service, err := OpenWithAgent(ctx, db, func(ctx context.Context, input workflow.AgentInput) (string, error) {
 		if input.NodeID == "review" {
-			return "", fmt.Errorf("mock timeout: %w", modeladapter.ErrModelTimeout)
+			return "", fmt.Errorf("secret-agent-error: %w", modeladapter.ErrModelTimeout)
 		}
 		return workflow.FixedAgent(ctx, input)
 	})
@@ -394,6 +394,14 @@ func TestTypedModelFailureIsDurableAndExplicitlyRetryable(t *testing.T) {
 	}
 	if len(failure.Events) != 1 || failure.Events[0].NodeID != "review" || failure.Events[0].Step != 1 || !strings.Contains(string(failure.Events[0].Data), "model_timeout") {
 		t.Fatalf("failure diagnostic=%+v", failure)
+	}
+	_, events, err := service.ReadEvents(ctx, state.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(events)
+	if strings.Contains(string(encoded), "secret-agent-error") || strings.Contains(failed.Diagnostic, "secret-agent-error") {
+		t.Fatalf("agent error leaked into persisted events: %s", encoded)
 	}
 	if err := service.Close(); err != nil {
 		t.Fatal(err)
@@ -582,8 +590,9 @@ func TestSpecialistHTTPFailureIsPersistedForRecovery(t *testing.T) {
 		case reviewCalls.Add(1) == 1:
 			writeMockToolCall(w, "jig_review_specialist", `{"request":"review"}`)
 		default:
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = io.WriteString(w, "mock specialist unavailable")
+			_, _ = io.WriteString(w, `{"error":{"message":"private-specialist-body","type":"server_error"}}`)
 		}
 	}))
 	defer server.Close()
@@ -612,6 +621,9 @@ func TestSpecialistHTTPFailureIsPersistedForRecovery(t *testing.T) {
 	}
 	if len(failure.Events) != 1 || failure.Events[0].NodeID != "review" || !strings.Contains(string(failure.Events[0].Data), "specialist_failed") {
 		t.Fatalf("specialist diagnostic=%+v", failure)
+	}
+	if strings.Contains(string(failure.Events[0].Data), "private-specialist-body") || !strings.Contains(string(failure.Events[0].Data), "explicitly retry") {
+		t.Fatalf("unsafe or unhelpful specialist diagnostic: %s", failure.Events[0].Data)
 	}
 	if _, err := service.Retry(t.Context(), state.ID, failed.Revision, ""); err != nil {
 		t.Fatal(err)

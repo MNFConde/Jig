@@ -194,7 +194,9 @@ func TestModelCredentialFailureRequiresExplicitRetry(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer corrected" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"private-upstream-response","type":"authentication_error"}}`)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -223,6 +225,9 @@ func TestModelCredentialFailureRequiresExplicitRetry(t *testing.T) {
 	failure, err := svc.Failure(ctx, state.ID)
 	if err != nil || len(failure.Events) == 0 || !strings.Contains(string(failure.Events[0].Data), "model_request_failed") || !slices.Contains(failure.Recovery, "retry") {
 		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+	if !strings.Contains(string(failure.Events[0].Data), "authentication") || strings.Contains(string(failure.Events[0].Data), "private-upstream-response") {
+		t.Fatalf("unsafe or unhelpful authentication diagnostic: %s", failure.Events[0].Data)
 	}
 	before := calls.Load()
 	t.Setenv("JIG_TEST_RECOVERY_KEY", "corrected")
@@ -261,6 +266,29 @@ func TestUnreachableModelLeavesRecoverableFailure(t *testing.T) {
 	failure, err := svc.Failure(ctx, state.ID)
 	if err != nil || len(failure.Events) == 0 || !strings.Contains(string(failure.Events[0].Data), "model_request_failed") || !slices.Contains(failure.Recovery, "retry") {
 		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+}
+
+func TestMissingBoundCredentialDoesNotAdvanceSession(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("JIG_MISSING_BOUND_CREDENTIAL", "")
+	svc, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetDefaultModel(&workflow.ModelConfig{Model: "mock", BaseURL: "http://127.0.0.1:1/v1", APIKeyEnv: "JIG_MISSING_BOUND_CREDENTIAL", TimeoutMS: 1000})
+	state, err := svc.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Advance(ctx, state.ID, state.Revision)
+	if err == nil || !strings.Contains(err.Error(), "model.api_key_env") || !strings.Contains(err.Error(), "JIG_MISSING_BOUND_CREDENTIAL") {
+		t.Fatalf("missing credential diagnostic: %v", err)
+	}
+	current, err := svc.Status(ctx, state.ID)
+	if err != nil || current.Revision != state.Revision || current.Status != state.Status {
+		t.Fatalf("state changed: %+v, %v", current, err)
 	}
 }
 

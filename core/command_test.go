@@ -96,6 +96,59 @@ func TestCommandFailureIsDurableAndStoppedCommandsAreNotRetryable(t *testing.T) 
 	}
 }
 
+func TestWorkflowClarificationReusesCompletedCommand(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("JIG_COMMAND_HELPER", "append")
+	service, err := OpenWithAgent(ctx, filepath.Join(t.TempDir(), "state.db"), func(ctx context.Context, input workflow.AgentInput) (string, error) {
+		if input.Kind == workflow.KindCommand && !strings.Contains(strings.Join(input.Messages, "\n"), "Use the test output") {
+			return `{"jig_clarification":"How should I use the test output?"}`, nil
+		}
+		return workflow.FixedAgent(ctx, input)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	raw, err := os.ReadFile("../examples/two-step.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var definition workflow.Definition
+	if err := json.Unmarshal(raw, &definition); err != nil {
+		t.Fatal(err)
+	}
+	for i := range definition.Nodes {
+		if definition.Nodes[i].Kind == workflow.KindCommand {
+			definition.Nodes[i].Argv = commandHelperNode(5000).Argv
+		}
+	}
+	raw, _ = json.Marshal(definition)
+	if _, err := service.PublishWorkflow(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	state, err := service.Create(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, err := service.Advance(ctx, state.ID, state.Revision)
+	if err != nil || wait.Clarification == nil || wait.CheckpointID != state.CheckpointID {
+		t.Fatalf("wait = %+v / %v", wait, err)
+	}
+	reply, err := service.Input(ctx, wait.ID, wait.Revision, "Use the test output", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := service.Advance(ctx, reply.Session.ID, reply.Session.Revision)
+	if err != nil || resumed.Status != "paused" {
+		t.Fatalf("resume = %+v / %v", resumed, err)
+	}
+	output, err := os.ReadFile(filepath.Join(dir, "checks.log"))
+	if err != nil || string(output) != "verified\n" {
+		t.Fatalf("command was missing or re-executed: %q / %v", output, err)
+	}
+}
+
 func TestCommandFailureMessageUsesLatestCommandAndFallsBackSafely(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

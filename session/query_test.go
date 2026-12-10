@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -274,4 +275,33 @@ func TestFailureQueryReportsPendingActionAndRetryableFailure(t *testing.T) {
 			t.Fatalf("terminal command failure exposed retry: %+v", failure)
 		}
 	})
+}
+
+func TestLegacyModelDiagnosticsAreProjectedSafely(t *testing.T) {
+	ctx := t.Context()
+	store, state := testStore(t)
+	advance, err := store.Claim(ctx, state.ID, state.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := advance.Commit(ctx, "failed", nil, []Event{{Type: "failure_diagnostic", NodeID: "review", Data: json.RawMessage(`{"code":"specialist_failed","message":"Bearer secret-response","extra":"secret-header"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := store.Status(ctx, failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, err := store.Failure(ctx, failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.Events(ctx, failed.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal([]any{status, failure, events})
+	if strings.Contains(string(encoded), "secret-") || !strings.Contains(string(encoded), "cause unknown") || len(failure.Recovery) != 1 || failure.Recovery[0] != "retry" {
+		t.Fatalf("unsafe projection or lost recovery: %s", encoded)
+	}
 }

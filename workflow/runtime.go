@@ -18,6 +18,29 @@ import (
 // Agent evaluates planning, phase, and command-review prompts.
 type Agent func(context.Context, AgentInput) (string, error)
 
+// ClarificationRequest stops the invocation before another node can run.
+type ClarificationRequest struct {
+	Question string `json:"jig_clarification"`
+	NodeID   string `json:"-"`
+	Step     int    `json:"-"`
+}
+
+func (*ClarificationRequest) Error() string { return "workflow requested clarification" }
+
+func ParseClarification(response string) *ClarificationRequest {
+	var payload map[string]json.RawMessage
+	var request ClarificationRequest
+	if json.Unmarshal([]byte(response), &payload) != nil || len(payload) != 1 ||
+		json.Unmarshal(payload["jig_clarification"], &request.Question) != nil {
+		return nil
+	}
+	request.Question = strings.TrimSpace(request.Question)
+	if request.Question == "" {
+		return nil
+	}
+	return &request
+}
+
 // AgentInput carries a workflow prompt and the current plan-step context.
 type AgentInput struct {
 	NodeID      string
@@ -31,6 +54,7 @@ type AgentInput struct {
 	TestResult  *CommandResult
 	OperationID string
 	EmitOutput  func(string)
+	EmitEvent   func(string, any) error
 }
 
 // OutputDelta is temporary generated text observed during one operation.
@@ -721,6 +745,9 @@ func readRunState(ctx context.Context) (graphState, error) {
 
 func callAgent(ctx context.Context, call *runCall, input AgentInput) (string, error) {
 	input.OperationID = call.operationID
+	input.EmitEvent = func(kind string, data any) error {
+		return call.appendEvent(kind, input.NodeID, input.Step, data)
+	}
 	if call.observeOutput != nil {
 		input.EmitOutput = func(text string) {
 			if text != "" {
@@ -730,14 +757,24 @@ func callAgent(ctx context.Context, call *runCall, input AgentInput) (string, er
 	}
 	response, err := call.agent(ctx, input)
 	if err == nil {
-		return response, nil
+		request := ParseClarification(response)
+		if request == nil {
+			return response, nil
+		}
+		err = request
+	}
+	var request *ClarificationRequest
+	if errors.As(err, &request) && strings.TrimSpace(request.Question) != "" {
+		question := &ClarificationRequest{Question: strings.TrimSpace(request.Question), NodeID: input.NodeID, Step: input.Step}
+		call.setCallbackError(question)
+		return "", question
 	}
 	wrapped := fmt.Errorf("agent node %q: %w", input.NodeID, err)
 	call.setCallbackError(wrapped)
 	_ = call.appendEvent("callback_failed", input.NodeID, input.Step, struct {
 		StepID  string `json:"step_id,omitempty"`
 		Message string `json:"message"`
-	}{input.StepID, err.Error()})
+	}{input.StepID, "agent callback failed; see failure diagnostic"})
 	return "", wrapped
 }
 

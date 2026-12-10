@@ -30,13 +30,14 @@ var (
 // Session is the public, durable session state. WorkDir is intentionally omitted
 // from JSON because it is local execution context rather than a result field.
 type Session struct {
-	ID              string `json:"session_id"`
-	Revision        int64  `json:"revision"`
-	CheckpointID    string `json:"checkpoint_id"`
-	WorkflowVersion string `json:"workflow_version"`
-	Status          string `json:"status"`
-	Diagnostic      string `json:"diagnostic,omitempty"`
-	WorkDir         string `json:"-"`
+	ID              string         `json:"session_id"`
+	Revision        int64          `json:"revision"`
+	CheckpointID    string         `json:"checkpoint_id"`
+	WorkflowVersion string         `json:"workflow_version"`
+	Status          string         `json:"status"`
+	Diagnostic      string         `json:"diagnostic,omitempty"`
+	WorkDir         string         `json:"-"`
+	Clarification   *Clarification `json:"clarification,omitempty"`
 }
 
 // SessionSummary is the searchable metadata shown by local and remote session browsers.
@@ -391,6 +392,11 @@ func (s *Store) Append(ctx context.Context, id string, expected int64, text stri
 	if s == nil || s.db == nil || !validID(id) || expected < 0 || text == "" {
 		return Session{}, invalid("store, valid session ID, nonnegative revision, and message text are required")
 	}
+	lock, err := s.lockSessionID(id)
+	if err != nil {
+		return Session{}, err
+	}
+	defer lock.Close()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Session{}, databaseError("begin message append", err)
@@ -405,6 +411,9 @@ func (s *Store) Append(ctx context.Context, id string, expected int64, text stri
 	}
 	if current.Status == "pending_confirmation" {
 		return Session{}, ErrPending
+	}
+	if current.Clarification != nil {
+		return Session{}, ErrClarificationRequired
 	}
 	if current.Status == "failed" || current.Status == "completed" {
 		return Session{}, invalid("terminal session cannot accept messages")
@@ -467,7 +476,7 @@ func (s *Store) Events(ctx context.Context, id string, after int64) ([]Event, er
 			event.NodeID = nodeID.String
 		}
 		if data != nil {
-			event.Data = json.RawMessage(bytes.Clone(data))
+			event.Data = json.RawMessage(safeDiagnosticData(event.Type, bytes.Clone(data)))
 		}
 		events = append(events, event)
 	}
@@ -522,7 +531,7 @@ func (s *Store) Failure(ctx context.Context, id string) (Failure, error) {
 				latest.NodeID = node.String
 			}
 			if data != nil {
-				latest.Data = bytes.Clone(data)
+				latest.Data = safeDiagnosticData(latest.Type, bytes.Clone(data))
 			}
 			filtered = append(filtered, latest)
 		}
@@ -630,6 +639,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			data BLOB,
 			PRIMARY KEY(session_id, seq)
 		)`,
+		`CREATE INDEX IF NOT EXISTS clarification_event_idx ON events(session_id, seq)
+			WHERE event_type IN ('clarification_requested','clarification_resolved','session_rewound')`,
 		`CREATE TABLE IF NOT EXISTS action_journal (
 			session_id TEXT NOT NULL,
 			initial_checkpoint_id TEXT NOT NULL,
@@ -826,9 +837,14 @@ func canonicalDatabasePath(path string) (string, error) {
 }
 
 func readSession(ctx context.Context, db *sql.DB, id string) (Session, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Session{}, databaseError("begin session status query", err)
+	}
+	defer tx.Rollback()
 	var result Session
 	var raw []byte
-	err := db.QueryRowContext(ctx, `SELECT s.session_id, s.revision, s.checkpoint_id, s.workflow_version, s.status, s.work_dir,
+	err = tx.QueryRowContext(ctx, `SELECT s.session_id, s.revision, s.checkpoint_id, s.workflow_version, s.status, s.work_dir,
 		CASE WHEN s.status IN ('failed', 'pending_confirmation') THEN (
 			SELECT e.data FROM events e
 			WHERE e.session_id = s.session_id AND e.event_type IN ('invalid_plan', 'failure_diagnostic')
@@ -844,6 +860,7 @@ func readSession(ctx context.Context, db *sql.DB, id string) (Session, error) {
 		return Session{}, databaseError("read session", err)
 	}
 	if len(raw) > 0 {
+		raw = safeDiagnosticData("failure_diagnostic", raw)
 		var diagnostic struct {
 			Message string `json:"message"`
 		}
@@ -852,7 +869,8 @@ func readSession(ctx context.Context, db *sql.DB, id string) (Session, error) {
 		}
 		result.Diagnostic = diagnostic.Message
 	}
-	return result, nil
+	result.Clarification, err = readClarification(ctx, tx, id)
+	return result, err
 }
 
 func readSessionTx(ctx context.Context, tx *sql.Tx, id string) (Session, error) {
@@ -866,7 +884,8 @@ func readSessionTx(ctx context.Context, tx *sql.Tx, id string) (Session, error) 
 	if err != nil {
 		return Session{}, databaseError("read session", err)
 	}
-	return result, nil
+	result.Clarification, err = readClarification(ctx, tx, id)
+	return result, err
 }
 
 func appendEventsTx(ctx context.Context, tx *sql.Tx, session Session, events []Event) error {

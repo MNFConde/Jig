@@ -56,6 +56,23 @@ class ModelHandler(http.server.BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(size))
         prompt = "\n".join(content_text(message) for message in payload.get("messages", []))
         type(self).request_count += 1
+        if "Jig input classification." in prompt:
+            data = json.loads(content_text(payload["messages"][-1]))
+            text = data["input"]
+            decision = {"kind": "task", "text": text}
+            if text == "你好":
+                decision = {"kind": "conversation", "text": "你好，我可以协助检查项目。"}
+            elif text == "帮我处理一下":
+                decision = {"kind": "clarification", "text": "请说明要处理哪个文件。"}
+            body = json.dumps({"choices": [{"index": 0, "message": {
+                "role": "assistant", "content": json.dumps(decision, ensure_ascii=False)},
+                "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if "Node: plan" in prompt:
             with self.failure_lock:
                 should_fail = type(self).fail_next_model
@@ -608,7 +625,7 @@ def local_tui_acceptance(binary, db, workflow_path, model_url, root):
         terminal.drain("PLAN_LIVE_FRAGMENT_B", 10, "second live model fragment")
         terminal.drain(f"会话 {first['session_id']}  ·  paused", 40, "step boundary pause")
         terminal.drain("revision 2", 5, "paused revision")
-        terminal.send("/continue\r")
+        terminal.send("/continue\r\r")
         terminal.drain("VERIFY_LIVE_FRAGMENT_A", 20, "resumed live model output")
         terminal.drain(f"会话 {first['session_id']}  ·  completed", 40, "workflow completion")
         terminal.drain("revision 3", 5, "completed revision")
@@ -655,7 +672,7 @@ def remote_tui_acceptance(binary, db, workflow_path, model_url, root):
         except RuntimeError as exc:
             durable_state = json.loads(run_cli(binary, db, "session", "status", "--session", session["session_id"]))
             raise RuntimeError(f"TUI did not reconcile paused state; durable state={durable_state}; {exc}") from exc
-        terminal.send("/continue\r")
+        terminal.send("/continue\r\r")
         terminal.drain(f"会话 {session['session_id']}  ·  completed", 45, "remote completion")
         try:
             terminal.drain("revision 3", 5, "remote completed revision")
@@ -693,16 +710,16 @@ def failure_retry_acceptance(binary, db, workflow_path, model_url, root):
     terminal = Terminal([binary, "--db", db, "tui", "--workdir", work, "--session", session["session_id"]], os.environ.copy(), cwd=work)
     try:
         terminal.drain(f"会话 {session['session_id']}  ·", 10, "retry session loaded")
-        terminal.send("/run\r")
+        terminal.send("/run\r\r")
         terminal.drain("failed", 30, "injected model failure")
-        terminal.send("/failure\r")
+        terminal.send("/failure\r\r")
         terminal.drain("可恢复操作：retry", 10, "failure recovery options")
-        terminal.send("/retry\r")
+        terminal.send("/retry\r\r")
         terminal.drain("重试授权完成：ready", 10, "explicit retry authorization")
         retry_start = len(terminal.output)
-        terminal.send("/run\r")
+        terminal.send("/run\r\r")
         terminal.drain("paused", 40, "retried first step pause", since=retry_start)
-        terminal.send("/continue\r")
+        terminal.send("/continue\r\r")
         terminal.drain(f"会话 {session['session_id']}  ·  completed", 45, "explicit retry completion")
     finally:
         terminal.close()

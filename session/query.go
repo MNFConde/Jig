@@ -146,7 +146,7 @@ func (s *Store) readEventBatch(ctx context.Context, id string, after int64, limi
 			event.NodeID = nodeID.String
 		}
 		if data != nil {
-			event.Data = json.RawMessage(bytes.Clone(data))
+			event.Data = json.RawMessage(safeDiagnosticData(event.Type, bytes.Clone(data)))
 		}
 		events = append(events, event)
 		cursor = event.Seq

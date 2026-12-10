@@ -59,6 +59,10 @@ type response struct {
 	Failure         *session.Failure         `json:"failure,omitempty"`
 	Definition      json.RawMessage          `json:"definition,omitempty"`
 	Error           *responseError           `json:"error,omitempty"`
+	Clarification   *session.Clarification   `json:"clarification,omitempty"`
+	Kind            string                   `json:"kind,omitempty"`
+	Session         *session.Session         `json:"session,omitempty"`
+	Recovery        *[]string                `json:"recovery,omitempty"`
 }
 
 type responseError struct {
@@ -73,6 +77,7 @@ func sessionResponse(state session.Session) response {
 	return response{
 		SessionID: state.ID, Revision: new(state.Revision), Status: state.Status,
 		CheckpointID: state.CheckpointID, WorkflowVersion: state.WorkflowVersion, Diagnostic: state.Diagnostic,
+		Clarification: state.Clarification,
 	}
 }
 
@@ -127,17 +132,24 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 	root.AddCommand(configCmd)
 	root.AddCommand(workflowCommands(opts.open, wrap), sessionCommands(opts.open, wrap), serveCommand(opts.open, wrap, func() string { return opts.resolved.Values["workdir"].Value }, func() web.RuntimeConfig { return serverRuntimeConfig(opts.resolved) }), editorCommand(opts.open, wrap), tuiCommand(opts.open, func() (string, error) {
 		return databasePath(opts.database, opts.databaseSet)
-	}, func(ctx context.Context, backend jigtui.Backend, dir, id string, editorOptions jigtui.RunOptions) error {
+	}, func(ctx context.Context, backend jigtui.Backend, dir, id string, editorOptions jigtui.RunOptions) (runErr error) {
+		logger, finishLog, err := startTUILog(stderr)
+		if err != nil {
+			return err
+		}
+		defer func() { finishLog(runErr) }()
+		editorOptions.Logger = logger
 		if local, ok := backend.(jigtui.LocalBackend); ok {
 			backend = jigtui.NewLocalBackend(local.Service, localTUISettings(opts.resolved), validateRuntimeModelSetting)
 		}
 		if remote, ok := backend.(*jigtui.HTTPBackend); ok {
 			remote.ClientValues = remoteClientSettings(opts.resolved, dir)
 		}
-		if local, ok := backend.(jigtui.LocalBackend); ok && id != "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
-			backend = requireModelSelection{LocalBackend: local}
-		}
-		if local, ok := backend.(jigtui.LocalBackend); ok && id == "" && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
+		if local, ok := backend.(jigtui.LocalBackend); ok && (opts.modelError != "" || opts.resolved.Values["model"].Value == "") {
+			if id != "" {
+				editorOptions.RequireModelChoice = true
+				return jigtui.RunWithOptions(ctx, backend, dir, id, editorOptions)
+			}
 			model, err := jigtui.SetupModel(ctx, opts.modelInput, opts.modelError, dir, validateSetupModel)
 			if err != nil {
 				return err
@@ -145,9 +157,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 			if err := local.SetRuntimeModel(ctx, model); err != nil {
 				return err
 			}
-			if model == nil {
-				backend = offlineSelected{LocalBackend: local}
-			}
+			editorOptions.PreferOfflineDemo = model == nil
 		}
 		return jigtui.RunWithOptions(ctx, backend, dir, id, editorOptions)
 	}))
@@ -290,7 +300,7 @@ func validateSetupModel(fields map[string]string) (*core.DefaultModelConfig, err
 	}
 	cfg, err := config.Resolve(explicit, lookup, nil, false)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(strings.ReplaceAll(err.Error(), "JIG_SETUP_CREDENTIAL_REFERENCE", keyEnv))
 	}
 	timeout, err := strconv.Atoi(cfg.Values["model-timeout-ms"].Value)
 	if err != nil {
@@ -306,7 +316,7 @@ func validateRuntimeModelSetting(model *core.DefaultModelConfig) (*core.DefaultM
 	fields := map[string]string{
 		"model": model.Model, "model-base-url": model.BaseURL, "api-key-env": model.APIKeyEnv,
 	}
-	if model.TimeoutMS > 0 {
+	if model.TimeoutMS != 0 {
 		fields["model-timeout-ms"] = strconv.Itoa(model.TimeoutMS)
 	}
 	validated, err := validateSetupModel(fields)
@@ -314,16 +324,6 @@ func validateRuntimeModelSetting(model *core.DefaultModelConfig) (*core.DefaultM
 		return nil, fmt.Errorf("运行模型设置无效：%w", err)
 	}
 	return validated, nil
-}
-
-type requireModelSelection struct{ jigtui.LocalBackend }
-
-type offlineSelected struct{ jigtui.LocalBackend }
-
-func (offlineSelected) OfflineSelected() bool { return true }
-
-func (b requireModelSelection) Create(context.Context, string) (session.Session, error) {
-	return session.Session{}, errors.New("创建新会话前请重新运行 jig tui 并选择模型或离线演示")
 }
 
 func serveCommand(open openService, wrap bindAction, workDir func() string, runtimeConfig func() web.RuntimeConfig) *cobra.Command {
@@ -569,6 +569,8 @@ func classifyError(err error) (int, string) {
 		return 3, "conflict"
 	case errors.Is(err, session.ErrPending):
 		return 4, "pending_confirmation"
+	case errors.Is(err, session.ErrClarificationRequired):
+		return 3, "clarification_required"
 	case errors.Is(err, session.ErrContextUnavailable):
 		return 2, "context_unavailable"
 	default:
@@ -798,17 +800,20 @@ func sessionCommands(open openService, wrap bindAction) *cobra.Command {
 		return sessionResponse(state), err
 	})
 	group.AddCommand(create)
-	for _, name := range []string{"add", "step", "resume", "status", "events"} {
+	for _, name := range []string{"add", "input", "step", "resume", "status", "events"} {
 		cmd := &cobra.Command{Use: name, Args: cobra.NoArgs}
-		var id, text string
+		var id, text, intent string
 		var revision, after int64
-		mutates := name == "add" || name == "step" || name == "resume"
+		mutates := name == "add" || name == "input" || name == "step" || name == "resume"
 		cmd.Flags().StringVar(&id, "session", "", "session ID")
 		if mutates {
 			cmd.Flags().Int64Var(&revision, "revision", -1, "expected session revision")
 		}
-		if name == "add" {
+		if name == "add" || name == "input" {
 			cmd.Flags().StringVar(&text, "text", "", "message text")
+		}
+		if name == "input" {
+			cmd.Flags().StringVar(&intent, "intent", core.InputAuto, "input intent: auto or task")
 		}
 		if name == "events" {
 			cmd.Flags().Int64Var(&after, "after", 0, "exclusive event sequence cursor")
@@ -829,6 +834,12 @@ func sessionCommands(open openService, wrap bindAction) *cobra.Command {
 			case "add":
 				state, err := service.Append(ctx, id, revision, text)
 				return sessionResponse(state), err
+			case "input":
+				turn, err := service.Input(ctx, id, revision, text, intent)
+				if err != nil {
+					return sessionResponse(turn.Session), err
+				}
+				return response{Status: turn.Session.Status, Kind: turn.Kind, Session: &turn.Session, Recovery: &turn.Recovery}, nil
 			case "step", "resume":
 				state, err := service.Advance(ctx, id, revision)
 				return sessionResponse(state), err

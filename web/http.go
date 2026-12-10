@@ -66,6 +66,7 @@ func NewWithRuntimeConfig(service *core.Service, workDir string, runtimeConfig R
 	mux.HandleFunc("GET /api/v1/sessions/{id}", a.status)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/workflow", a.workflowSnapshot)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", a.message)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/input", a.input)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/step", a.step)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/confirm", a.confirm)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/retry", a.retry)
@@ -131,14 +132,14 @@ func routeExists(path string) bool {
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	return len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" ||
-		len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && (parts[4] == "workflow" || parts[4] == "messages" || parts[4] == "step" || parts[4] == "confirm" || parts[4] == "retry" || parts[4] == "failure" || parts[4] == "events") ||
+		len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && (parts[4] == "workflow" || parts[4] == "messages" || parts[4] == "input" || parts[4] == "step" || parts[4] == "confirm" || parts[4] == "retry" || parts[4] == "failure" || parts[4] == "events") ||
 		len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "sessions" && parts[3] != "" && parts[4] == "events" && parts[5] == "stream"
 }
 func knownRoute(method, path string) bool {
 	if method == http.MethodGet && (path == "/healthz" || path == "/api/v1/workflows/active" || path == "/api/v1/runtime/config" || path == "/api/v1/sessions" || validSessionBase(path) || validSessionSubpath(path, "workflow") || validSessionSubpath(path, "failure") || validSessionSubpath(path, "events") || validSessionSubpath(path, "events/stream")) {
 		return true
 	}
-	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
+	if method == http.MethodPost && (path == "/api/v1/workflows/validate" || path == "/api/v1/workflows/publish" || path == "/api/v1/sessions" || validSessionSubpath(path, "messages") || validSessionSubpath(path, "input") || validSessionSubpath(path, "step") || validSessionSubpath(path, "confirm") || validSessionSubpath(path, "retry")) {
 		return true
 	}
 	return false
@@ -162,16 +163,17 @@ func validSessionSubpath(path, suffix string) bool {
 }
 
 type sessionResult struct {
-	SessionID       string `json:"session_id"`
-	Revision        int64  `json:"revision"`
-	CheckpointID    string `json:"checkpoint_id"`
-	WorkflowVersion string `json:"workflow_version"`
-	Status          string `json:"status"`
-	Diagnostic      string `json:"diagnostic,omitempty"`
+	SessionID       string                 `json:"session_id"`
+	Revision        int64                  `json:"revision"`
+	CheckpointID    string                 `json:"checkpoint_id"`
+	WorkflowVersion string                 `json:"workflow_version"`
+	Status          string                 `json:"status"`
+	Diagnostic      string                 `json:"diagnostic,omitempty"`
+	Clarification   *session.Clarification `json:"clarification,omitempty"`
 }
 
 func result(s session.Session) sessionResult {
-	return sessionResult{s.ID, s.Revision, s.CheckpointID, s.WorkflowVersion, s.Status, s.Diagnostic}
+	return sessionResult{s.ID, s.Revision, s.CheckpointID, s.WorkflowVersion, s.Status, s.Diagnostic, s.Clarification}
 }
 
 type apiError struct {
@@ -404,6 +406,27 @@ func (a *API) step(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result(s))
+}
+func (a *API) input(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Revision *int64 `json:"revision"`
+		Text     string `json:"text"`
+		Intent   string `json:"intent"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		a.fail(w, session.Session{}, err)
+		return
+	}
+	if req.Revision == nil {
+		a.fail(w, session.Session{}, fmt.Errorf("%w: revision is required", session.ErrInvalid))
+		return
+	}
+	turn, err := a.service.Input(r.Context(), r.PathValue("id"), *req.Revision, req.Text, req.Intent)
+	if err != nil {
+		a.fail(w, turn.Session, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, turn)
 }
 func (a *API) confirm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -639,6 +662,8 @@ func (a *API) fail(w http.ResponseWriter, s session.Session, err error) {
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, session.ErrPending):
 		status, code = http.StatusConflict, "pending_confirmation"
+	case errors.Is(err, session.ErrClarificationRequired):
+		status, code = http.StatusConflict, "clarification_required"
 	case errors.Is(err, core.ErrInvalidPlan):
 		status, code = http.StatusUnprocessableEntity, "invalid_plan"
 	case errors.Is(err, core.ErrExecutionFailed):

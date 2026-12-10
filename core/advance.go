@@ -15,7 +15,7 @@ import (
 func (s *Service) Advance(ctx context.Context, id string, expected int64) (state session.Session, retErr error) {
 	attempt, err := s.store.Claim(ctx, id, expected)
 	if err != nil {
-		if errors.Is(err, session.ErrPending) || errors.Is(err, session.ErrConflict) {
+		if errors.Is(err, session.ErrPending) || errors.Is(err, session.ErrConflict) || errors.Is(err, session.ErrClarificationRequired) {
 			state, _ = s.store.Status(ctx, id)
 		}
 		return state, err
@@ -35,7 +35,27 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 		return state, fmt.Errorf("read pinned workflow: %w", err)
 	}
 	agent := s.agent
-	if agent == nil {
+	if definition.Simulation == "mock-v1" {
+		_, events, _, readErr := s.store.ReadEventBatch(ctx, id, 0)
+		if readErr != nil {
+			return state, readErr
+		}
+		failed := false
+		for _, event := range events {
+			if event.Type == "session_rewound" {
+				failed = false
+				continue
+			}
+			if event.Type == "failure_diagnostic" && json.Valid(event.Data) {
+				var diagnostic struct {
+					Code string `json:"code"`
+				}
+				_ = json.Unmarshal(event.Data, &diagnostic)
+				failed = failed || diagnostic.Code == "demo_failure"
+			}
+		}
+		agent = mockAgent(failed)
+	} else if agent == nil {
 		agent, err = modeladapter.ForDefinition(ctx, definition.Model, state.WorkDir)
 		if err != nil {
 			return state, fmt.Errorf("configure pinned model adapter: %w", err)
@@ -77,6 +97,24 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 			return attempt.SavePlan(ctx, stored, response, planContext)
 		}, operationID, observe)
 	if runErr != nil {
+		if errors.Is(runErr, errMockFailure) {
+			events := make([]session.Event, 0, len(result.Events)+2)
+			for _, event := range result.Events {
+				events = append(events, session.Event{Type: event.Type, NodeID: event.NodeID, Step: event.Step, Data: event.Data})
+			}
+			message := "模拟失败：这是预设演示，请用 /retry 授权后再 /continue。"
+			events = append(events, diagnosticEvent(result.Events, "demo_failure", message), session.Event{Type: "failed"})
+			committed, commitErr := attempt.Commit(ctx, "failed", attempt.Checkpoint, events)
+			if commitErr != nil {
+				return state, commitErr
+			}
+			committed.Diagnostic = message
+			return committed, fmt.Errorf("%w: %s", ErrExecutionFailed, message)
+		}
+		var question *workflow.ClarificationRequest
+		if errors.As(runErr, &question) {
+			return attempt.CommitClarification(ctx, question.NodeID, question.Step, question.Question)
+		}
 		if errors.Is(runErr, workflow.ErrInvalidPlan) {
 			events := make([]session.Event, 0, len(result.Events)+1)
 			for _, event := range result.Events {
@@ -101,7 +139,7 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 		}
 		if !errors.Is(runErr, session.ErrPending) {
 			if errors.Is(runErr, modeladapter.ErrModelTimeout) || errors.Is(runErr, modeladapter.ErrSpecialist) || errors.Is(runErr, modeladapter.ErrModelRequest) || errors.Is(runErr, modeladapter.ErrReadTool) {
-				code, message := "model_timeout", runErr.Error()
+				code, message := "model_timeout", ""
 				if errors.Is(runErr, modeladapter.ErrSpecialist) {
 					code = "specialist_failed"
 				}
@@ -111,7 +149,19 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 				if errors.Is(runErr, modeladapter.ErrReadTool) {
 					code = "tool_failed"
 				}
+				reason := modeladapter.FailureReason(runErr)
+				if code == "tool_failed" {
+					message = "Read-only tool failed; check the requested file and retry explicitly."
+				} else {
+					message = session.ModelDiagnostic(code, reason)
+				}
 				failureEvent := diagnosticEvent(result.Events, code, message)
+				if code != "tool_failed" {
+					var data map[string]any
+					_ = json.Unmarshal(failureEvent.Data, &data)
+					data["reason"] = reason
+					failureEvent.Data, _ = json.Marshal(data)
+				}
 				events := make([]session.Event, 0, len(result.Events)+2)
 				for _, event := range result.Events {
 					events = append(events, session.Event{Type: event.Type, NodeID: event.NodeID, Step: event.Step, Data: event.Data})
@@ -122,7 +172,16 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 					return state, commitErr
 				}
 				committed.Diagnostic = message
-				return committed, fmt.Errorf("%w: %w", ErrExecutionFailed, runErr)
+				kind := modeladapter.ErrModelTimeout
+				switch code {
+				case "specialist_failed":
+					kind = modeladapter.ErrSpecialist
+				case "model_request_failed":
+					kind = modeladapter.ErrModelRequest
+				case "tool_failed":
+					kind = modeladapter.ErrReadTool
+				}
+				return committed, fmt.Errorf("%w: %w: %s", ErrExecutionFailed, kind, message)
 			}
 			return state, runErr
 		}

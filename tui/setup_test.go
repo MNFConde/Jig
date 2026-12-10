@@ -2,13 +2,35 @@ package tui
 
 import (
 	"errors"
-	"jig/session"
-	"jig/workflow"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"jig/core"
+	"jig/session"
+	"jig/workflow"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+func TestRuntimeSetupModelTimeoutAndFields(t *testing.T) {
+	fields := map[string]string{"model": "example", "model-base-url": "https://example.test/v1", "api-key-env": "EXAMPLE_KEY"}
+	model, err := runtimeSetupModel(fields)
+	if err != nil || model.TimeoutMS != workflow.DefaultTimeoutMS || model.Model != fields["model"] || model.APIKeyEnv != fields["api-key-env"] {
+		t.Fatalf("default model=%+v err=%v", model, err)
+	}
+	for _, timeout := range []string{"0", "-1", "600001", "abc"} {
+		fields["model-timeout-ms"] = timeout
+		if _, err := runtimeSetupModel(fields); err == nil {
+			t.Fatalf("accepted timeout %q", timeout)
+		}
+	}
+	fields["model-timeout-ms"] = "1200"
+	model, err = runtimeSetupModel(fields)
+	if err != nil || model.TimeoutMS != 1200 || model.BaseURL != fields["model-base-url"] {
+		t.Fatalf("configured model=%+v err=%v", model, err)
+	}
+}
 
 func TestSetupRequiresChoiceAndAllowsCorrection(t *testing.T) {
 	t.Setenv("JIG_TEST_SETUP_KEY", "secret-value")
@@ -67,5 +89,52 @@ func TestOfflineChoiceDoesNotSilentlyUseCustomModel(t *testing.T) {
 	m.submit("/model")
 	if m.submit("hello") == nil {
 		t.Fatal("model confirmation did not permit interaction")
+	}
+}
+
+func TestResumedDemoCanConfigureModelAndCreateSession(t *testing.T) {
+	ctx := t.Context()
+	service, err := core.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	dir := t.TempDir()
+	demo, err := service.Create(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := NewLocalBackend(service, RuntimeSettings{}, validateTestRuntimeModel)
+	m := model{ctx: ctx, backend: backend, state: demo, workDir: dir, requireModelChoice: true}
+	if cmd := m.submit("/new"); cmd != nil || !strings.Contains(m.status, "/settings model") {
+		t.Fatalf("new session should require a model choice, status = %q", m.status)
+	}
+	update := m.submit(`/settings model {"model":"real-model","base_url":"http://127.0.0.1:1234/v1"}`)
+	if update == nil {
+		t.Fatalf("model configuration could not read current settings: %s", m.status)
+	}
+	_, update = m.Update(update())
+	if update == nil {
+		t.Fatalf("model configuration could not apply settings: %s", m.status)
+	}
+	_, _ = m.Update(update())
+	create := m.submit("/new")
+	if create == nil {
+		t.Fatalf("new session still blocked after configuration: %s", m.status)
+	}
+	bound := create().(loadedMsg)
+	if bound.err != nil || bound.definition.Model == nil || bound.definition.Model.Model != "real-model" {
+		t.Fatalf("new session binding = %+v, err = %v", bound.definition.Model, bound.err)
+	}
+	original, err := service.Workflow(ctx, demo.ID)
+	if err != nil || original.Model != nil || original.Version != demo.WorkflowVersion {
+		t.Fatalf("original demo binding = %+v, err = %v", original.Model, err)
+	}
+}
+
+func TestRemoteModelSetupShowsServerConfigurationPath(t *testing.T) {
+	m := model{backend: &HTTPBackend{}}
+	if cmd := m.submit("/settings model"); cmd != nil || m.runtimeModelSetup != nil || !strings.Contains(m.status, "服务端入口调整") {
+		t.Fatalf("remote TUI offered a local model change: %q", m.status)
 	}
 }

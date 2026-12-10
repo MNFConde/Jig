@@ -167,6 +167,7 @@ func (s *Store) Rewind(ctx context.Context, id string, expected int64, checkpoin
 	state.Revision++
 	state.CheckpointID = newID
 	state.Status = saved.Status
+	state.Clarification = nil
 	data, _ := json.Marshal(map[string]any{"checkpoint_id": checkpointID, "restored_checkpoint_id": newID})
 	if err := appendEventsTx(ctx, tx, state, []Event{{Type: "session_rewound", Data: data}}); err != nil {
 		return Session{}, err

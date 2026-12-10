@@ -55,6 +55,14 @@ type EventPager interface {
 
 // WorkflowBackend exposes workflow management without coupling the session
 // interface to capabilities that older or test backends may not implement.
+type InputBackend interface {
+	Input(context.Context, string, int64, string, string) (session.InputResult, error)
+}
+
+type DemoBackend interface {
+	CreateDemo(context.Context, string) (session.Session, error)
+}
+
 type WorkflowBackend interface {
 	ActiveWorkflow(context.Context) (workflow.Definition, error)
 	ValidateWorkflow(context.Context, []byte) (core.Publication, error)
@@ -202,11 +210,18 @@ func (b LocalBackend) RecentSessions(ctx context.Context) ([]session.Session, er
 func (b LocalBackend) Create(ctx context.Context, workDir string) (session.Session, error) {
 	return b.Service.Create(ctx, workDir)
 }
+
+func (b LocalBackend) CreateDemo(ctx context.Context, workDir string) (session.Session, error) {
+	return b.Service.CreateDemo(ctx, workDir)
+}
 func (b LocalBackend) Status(ctx context.Context, id string) (session.Session, error) {
 	return b.Service.Status(ctx, id)
 }
 func (b LocalBackend) Append(ctx context.Context, id string, revision int64, text string) (session.Session, error) {
 	return b.Service.Append(ctx, id, revision, text)
+}
+func (b LocalBackend) Input(ctx context.Context, id string, revision int64, text, intent string) (session.InputResult, error) {
+	return b.Service.Input(ctx, id, revision, text, intent)
 }
 func (b LocalBackend) Advance(ctx context.Context, id string, revision int64) (session.Session, error) {
 	return b.Service.Advance(ctx, id, revision)
@@ -330,16 +345,17 @@ func (e *httpAPIError) Error() string {
 }
 
 type apiState struct {
-	SessionID       string `json:"session_id"`
-	Revision        int64  `json:"revision"`
-	CheckpointID    string `json:"checkpoint_id"`
-	WorkflowVersion string `json:"workflow_version"`
-	Status          string `json:"status"`
-	Diagnostic      string `json:"diagnostic,omitempty"`
+	SessionID       string                 `json:"session_id"`
+	Revision        int64                  `json:"revision"`
+	CheckpointID    string                 `json:"checkpoint_id"`
+	WorkflowVersion string                 `json:"workflow_version"`
+	Status          string                 `json:"status"`
+	Diagnostic      string                 `json:"diagnostic,omitempty"`
+	Clarification   *session.Clarification `json:"clarification,omitempty"`
 }
 
 func (r apiState) session() session.Session {
-	return session.Session{ID: r.SessionID, Revision: r.Revision, CheckpointID: r.CheckpointID, WorkflowVersion: r.WorkflowVersion, Status: r.Status, Diagnostic: r.Diagnostic}
+	return session.Session{ID: r.SessionID, Revision: r.Revision, CheckpointID: r.CheckpointID, WorkflowVersion: r.WorkflowVersion, Status: r.Status, Diagnostic: r.Diagnostic, Clarification: r.Clarification}
 }
 
 func (b *HTTPBackend) request(ctx context.Context, method, path string, body any, target any) error {
@@ -431,6 +447,15 @@ func (b *HTTPBackend) Append(ctx context.Context, id string, revision int64, tex
 	var result apiState
 	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/messages", map[string]any{"revision": revision, "text": text}, &result)
 	return result.session(), err
+}
+func (b *HTTPBackend) Input(ctx context.Context, id string, revision int64, text, intent string) (session.InputResult, error) {
+	var result session.InputResult
+	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/input", map[string]any{"revision": revision, "text": text, "intent": intent}, &result)
+	var apiErr *httpAPIError
+	if errors.As(err, &apiErr) && apiErr.Code == "not_found" && apiErr.Message == http.StatusText(http.StatusNotFound) {
+		err = errors.New("服务端不支持对话输入，请升级。旧服务可用 /add TEXT 追加消息，再用 /run 显式推进")
+	}
+	return result, err
 }
 func (b *HTTPBackend) Advance(ctx context.Context, id string, revision int64) (session.Session, error) {
 	var result apiState

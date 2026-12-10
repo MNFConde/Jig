@@ -135,7 +135,7 @@ func (s *Store) recoverAction(ctx context.Context, id string, revision int64, ke
 
 func retryableFailure(code string) bool {
 	switch code {
-	case "model_timeout", "specialist_failed", "invalid_plan", "model_request_failed", "tool_failed":
+	case "model_timeout", "specialist_failed", "invalid_plan", "model_request_failed", "tool_failed", "demo_failure":
 		return true
 	default:
 		return false

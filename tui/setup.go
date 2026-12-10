@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -34,6 +35,7 @@ type setupModel struct {
 	done       bool
 	result     *workflow.ModelConfig
 	validate   func(map[string]string) (*workflow.ModelConfig, error)
+	inSession  bool
 }
 
 var setupNames = []string{"model", "model-base-url", "api-key-env", "model-timeout-ms"}
@@ -50,6 +52,13 @@ func newSetupModel(initial map[string]string, diagnostic string, validate func(m
 	return &setupModel{fields: fields, input: in, diagnostic: diagnostic, validate: validate}
 }
 func (m *setupModel) Init() tea.Cmd { return textinput.Blink }
+
+func (m *setupModel) showField(step int) {
+	m.step = step
+	m.input.SetValue(m.fields[setupNames[step-1]])
+	m.input.CursorEnd()
+}
+
 func (m *setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok {
 		if key.Type == tea.KeyCtrlC {
@@ -59,7 +68,7 @@ func (m *setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.step > 0 {
 				m.step--
 				if m.step > 0 {
-					m.input.SetValue(m.fields[setupNames[m.step-1]])
+					m.showField(m.step)
 				}
 				return m, nil
 			}
@@ -71,24 +80,26 @@ func (m *setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.done = true
 				return m, tea.Quit
 			case "r":
-				m.step = 1
-				m.input.SetValue(m.fields["model"])
+				m.showField(1)
 				return m, nil
 			}
+			return m, nil
+		}
+		if key.Type == tea.KeyShiftTab && m.step > 1 {
+			m.fields[setupNames[m.step-1]] = strings.TrimSpace(m.input.Value())
+			m.showField(m.step - 1)
 			return m, nil
 		}
 		if key.Type == tea.KeyEnter {
 			m.fields[setupNames[m.step-1]] = strings.TrimSpace(m.input.Value())
 			if m.step < len(setupNames) {
-				m.step++
-				m.input.SetValue(m.fields[setupNames[m.step-1]])
+				m.showField(m.step + 1)
 				return m, nil
 			}
 			result, err := m.validate(m.fields)
 			if err != nil {
 				m.diagnostic = err.Error()
-				m.step = 1
-				m.input.SetValue(m.fields["model"])
+				m.showField(1)
 				return m, nil
 			}
 			m.result = result
@@ -101,9 +112,33 @@ func (m *setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 func (m *setupModel) View() string {
+	if m.inSession {
+		if m.done {
+			return "Jig · 模型配置\n正在校验并保存模型设置…\n"
+		}
+		return "Jig · 模型配置\n只填写凭据环境变量名\n\n" + m.diagnostic + "\n" +
+			setupLabels[m.step-1] + "\n" + m.input.View() + "\nEnter 继续 · Shift+Tab 上一项 · Esc 取消\n"
+	}
 	title := "Jig · 模型配置\n工作目录 " + m.workDir + "\n内置工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其定义运行。\n\n" + m.diagnostic + "\n"
 	if m.step == 0 {
 		return title + "选择：r 配置 OpenAI 兼容服务 · d 离线演示（固定响应，非真实模型） · Esc 退出\n"
 	}
 	return title + setupLabels[m.step-1] + "\n" + m.input.View() + "\nEnter 继续 · Esc 返回\n"
+}
+
+// runtimeSetupModel parses the form. The local backend validates the runtime
+// settings before applying them, as it does for JSON settings.
+func runtimeSetupModel(fields map[string]string) (*workflow.ModelConfig, error) {
+	timeout := workflow.DefaultTimeoutMS
+	if raw := fields["model-timeout-ms"]; raw != "" {
+		var err error
+		timeout, err = strconv.Atoi(raw)
+		if err != nil || timeout <= 0 || timeout > workflow.MaximumTimeoutMS {
+			return nil, errors.New("model-timeout-ms 必须是 1 至 600000 的整数")
+		}
+	}
+	return &workflow.ModelConfig{
+		Model: fields["model"], BaseURL: fields["model-base-url"],
+		APIKeyEnv: fields["api-key-env"], TimeoutMS: timeout,
+	}, nil
 }

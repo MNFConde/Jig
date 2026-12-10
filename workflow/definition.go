@@ -38,6 +38,7 @@ type Definition struct {
 	Start         string       `json:"start"`
 	Steps         []string     `json:"steps"`
 	Model         *ModelConfig `json:"model,omitempty"`
+	Simulation    string       `json:"simulation,omitempty"`
 	Nodes         []Node       `json:"nodes"`
 	Edges         []Edge       `json:"edges"`
 	Version       string       `json:"-"`
@@ -113,6 +114,9 @@ func normalize(definition Definition) (Definition, error) {
 	if definition.SchemaVersion != GeneratedPlanSchemaVersion && definition.Model != nil {
 		return Definition{}, errors.New("schema_version 1 must omit model")
 	}
+	if definition.Simulation != "" && (definition.Simulation != "mock-v1" || definition.SchemaVersion != GeneratedPlanSchemaVersion || definition.Model != nil) {
+		return Definition{}, errors.New("simulation must be mock-v1 on a v2 workflow without a model")
+	}
 	if definition.Model != nil {
 		model := *definition.Model
 		model.Model = strings.TrimSpace(model.Model)
@@ -161,6 +165,9 @@ func normalize(definition Definition) (Definition, error) {
 			return Definition{}, fmt.Errorf("node %q requires a non-empty prompt", node.ID)
 		}
 		if node.Kind == KindCommand {
+			if definition.Simulation != "" {
+				return Definition{}, errors.New("simulated workflows cannot contain command nodes")
+			}
 			if len(node.Argv) == 0 || strings.TrimSpace(node.Argv[0]) == "" {
 				return Definition{}, fmt.Errorf("command node %q requires argv with a non-empty executable", node.ID)
 			}

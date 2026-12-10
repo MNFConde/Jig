@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -21,12 +22,14 @@ type EditorHandle struct {
 // EditorStarter starts the platform's supported local web editor, if any.
 type EditorStarter func(context.Context) (EditorHandle, error)
 
-// RunOptions supplies optional browser editing without coupling the TUI to CLI
-// process management or platform APIs.
+// RunOptions supplies optional browser editing and operation logging.
 type RunOptions struct {
-	EditorURL   string
-	StartEditor EditorStarter
-	OpenBrowser func(string) error
+	EditorURL          string
+	StartEditor        EditorStarter
+	OpenBrowser        func(string) error
+	Logger             *slog.Logger
+	PreferOfflineDemo  bool
+	RequireModelChoice bool
 }
 
 func validateEditorURL(raw string) (string, error) {

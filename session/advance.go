@@ -151,6 +151,9 @@ func (s *Store) Claim(ctx context.Context, id string, expected int64) (*Advance,
 	default:
 		return nil, invalid("session has an unsupported status")
 	}
+	if current.Clarification != nil {
+		return nil, ErrClarificationRequired
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE sessions SET owner_token = ?
 		WHERE session_id = ? AND revision = ?`, token, id, expected)
 	if err != nil {
@@ -341,6 +344,17 @@ func (a *Advance) Commit(ctx context.Context, status string, checkpoint []byte, 
 
 // CommitWithContext stores explicit message provenance with a new graph checkpoint.
 func (a *Advance) CommitWithContext(ctx context.Context, status string, checkpoint, contextData []byte, events []Event) (Session, error) {
+	return a.commit(ctx, status, checkpoint, contextData, events, false)
+}
+
+// CommitClarification retains the base checkpoint so known action results can
+// be reused after the user answers.
+func (a *Advance) CommitClarification(ctx context.Context, nodeID string, step int, question string) (Session, error) {
+	event := Event{Type: "clarification_requested", NodeID: nodeID, Step: step, Data: inputData(inputEvent{Text: question, Scope: "workflow"})}
+	return a.commit(ctx, a.Session.Status, nil, nil, []Event{event}, true)
+}
+
+func (a *Advance) commit(ctx context.Context, status string, checkpoint, contextData []byte, events []Event, waiting bool) (Session, error) {
 	if err := checkContext(ctx); err != nil {
 		return Session{}, err
 	}
@@ -349,13 +363,13 @@ func (a *Advance) CommitWithContext(ctx context.Context, status string, checkpoi
 	if !a.active() {
 		return Session{}, ErrConflict
 	}
-	if status != "paused" && status != "completed" && status != "failed" && status != "pending_confirmation" {
+	if !waiting && status != "paused" && status != "completed" && status != "failed" && status != "pending_confirmation" {
 		return Session{}, invalid("commit status must be paused, completed, failed, or pending_confirmation")
 	}
-	if status == "paused" && len(checkpoint) == 0 {
+	if !waiting && status == "paused" && len(checkpoint) == 0 {
 		return Session{}, invalid("paused sessions require graph checkpoint bytes")
 	}
-	newCheckpoint := status == "paused" || status == "completed"
+	newCheckpoint := !waiting && (status == "paused" || status == "completed")
 	checkpointID := a.base.CheckpointID
 	if newCheckpoint {
 		var err error
@@ -413,6 +427,13 @@ func (a *Advance) CommitWithContext(ctx context.Context, status string, checkpoi
 	committed.Status = status
 	if err := appendEventsTx(ctx, tx, committed, events); err != nil {
 		return Session{}, err
+	}
+	if waiting {
+		var err error
+		committed.Clarification, err = readClarification(ctx, tx, committed.ID)
+		if err != nil {
+			return Session{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Session{}, databaseError("commit session advance", err)

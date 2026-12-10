@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -25,6 +26,24 @@ def clean_env():
     env["TERM"] = "xterm-256color"
     env["PYTHONIOENCODING"] = "utf-8"
     return env
+
+
+def set_log_directory(env, directory):
+    directory.mkdir(exist_ok=True)
+    for key in ("TMPDIR", "TMP", "TEMP"):
+        env[key] = str(directory)
+
+
+def assert_isolated_log(terminal, directory, *markers):
+    terminal.assert_absent("jig model call", "model log in the terminal")
+    terminal.assert_absent("jig tui operation", "operation log in the terminal")
+    files = list(directory.glob("jig-tui-*.log"))
+    if len(files) != 1:
+        raise RuntimeError(f"expected a single retained TUI log, found {files}")
+    log = files[0].read_text(encoding="utf-8")
+    for marker in (*markers, 'msg="jig tui exited"'):
+        if marker not in log:
+            raise RuntimeError(f"TUI log is missing {marker!r}: {log}")
 
 
 def cli(binary, db, *args):
@@ -104,7 +123,7 @@ def wait_new_session(db, previous_id, timeout=15, terminal=None):
 
 def refresh_history(terminal, expected, description):
     since = len(terminal.output)
-    terminal.send("/history\r")
+    terminal.send("/history\r\r")
     terminal.drain("会话已打开", 10, f"{description} refresh", since=since)
     terminal.drain(expected, 10, description)
 
@@ -114,6 +133,29 @@ def assert_active_version(binary, db, expected):
     actual = active.get("workflow_version")
     if actual != expected:
         raise RuntimeError(f"active workflow version {actual!r}, expected {expected!r}")
+
+
+def assert_dialogue_waits(terminal, binary, db, session_id):
+    calls = phase5.ModelHandler.request_count
+    terminal.send("你好\r")
+    terminal.drain("你好，我可以协助检查项目。", 20, "ordinary conversation response")
+    terminal.send("帮我处理一下\r")
+    terminal.drain("等待澄清 · 请说明要处理哪个文件。", 20, "ambiguous input waits for clarification")
+    waiting = state(binary, db, session_id)
+    if waiting.get("clarification", {}).get("scope") != "input" or waiting["status"] != "ready":
+        raise RuntimeError(f"unexpected waiting state: {waiting}")
+    blocked = subprocess.run([str(binary), "--db", str(db), "session", "step", "--session", session_id,
+                              "--revision", str(waiting["revision"])], capture_output=True, text=True,
+                             encoding="utf-8", timeout=15)
+    if not blocked.returncode or json.loads(blocked.stdout)["error"]["code"] != "clarification_required":
+        raise RuntimeError(f"explicit step bypassed clarification: {blocked.stdout}")
+    if phase5.ModelHandler.request_count != calls + 2:
+        raise RuntimeError("conversation or clarification started a workflow")
+    start = len(terminal.output)
+    terminal.send("你好\r")
+    terminal.drain("你好，我可以协助检查项目。", 20, "conversation reply clears clarification", since=start)
+    if state(binary, db, session_id).get("clarification") is not None:
+        raise RuntimeError("resolved clarification remained active")
 
 
 def first_start_acceptance(binary, root, model_url):
@@ -130,13 +172,23 @@ def first_start_acceptance(binary, root, model_url):
         terminal.drain("模型：p9-first", 20, "first-start model reuse")
         terminal.send("\x1b")
         terminal.drain("交互 TUI · 首页", 8, "return after first-start model check")
+        assert_dialogue_waits(terminal, binary, db, latest_session(db)[0])
         start = len(terminal.output)
         terminal.send("阶段九首次启动中文任务\r")
+        terminal.send("\x1bOP")
+        terminal.drain("│ 帮助", 10, "help remains open during task execution")
+        session_id = latest_session(db)[0]
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and state(binary, db, session_id)["status"] != "paused":
+            time.sleep(0.2)
+        if state(binary, db, session_id)["status"] != "paused":
+            raise RuntimeError("task did not finish while help was open")
+        terminal.send("\x1b")
         terminal.drain("推进完成：paused", 60, "first-start task pause", since=start)
         session_id, status, _ = latest_session(db)
         if status != "paused":
             raise RuntimeError(f"first-start session status is {status}, expected paused")
-        terminal.send("/sessions\r")
+        terminal.send("/sessions\r\r")
         terminal.drain("本页", 10, "first-start session discovery")
         terminal.send("/find stage9-first-start-work\r")
         terminal.drain("已定位会话", 10, "first-start session search")
@@ -150,11 +202,137 @@ def first_start_acceptance(binary, root, model_url):
     try:
         reopened.drain(f"会话 {session_id}  ·  paused", 15, "first-start session restart")
         reopened.drain("阶段九首次启动中文任务", 8, "history after process restart")
-        reopened.send("/continue\r")
+        reopened.send("/continue\r\r")
         reopened.drain(f"会话 {session_id}  ·  completed", 60, "resume after process restart")
     finally:
         reopened.close()
     print("first-start PTY: environment model reuse, Chinese task, session discovery/history, process restart and pause recovery passed")
+
+
+def demo_to_model_acceptance(binary, root, model_url):
+    db = root / "stage9-demo-switch.db"
+    work = root / "stage9-demo-switch-work"
+    work.mkdir()
+    env = clean_env()
+    set_log_directory(env, root / "demo-switch-logs")
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    try:
+        terminal.drain("d 离线演示", 15, "startup demo choice")
+        terminal.send("d")
+        terminal.drain("交互 TUI · 首页", 20, "demo home")
+        demo_id, demo_status, demo_version = latest_session(db)
+        assert demo_status == "ready"
+        terminal.send("/settings model\r")
+        terminal.drain("Jig · 模型配置", 15, "open model settings from demo")
+        terminal.send("\x1b")
+        terminal.drain("已取消模型配置", 10, "cancel model switch")
+        terminal.send("\x1b")
+        terminal.drain("交互 TUI · 首页", 10, "return to demo home")
+        assert latest_session(db) == (demo_id, demo_status, demo_version)
+
+        terminal.send("/settings model\r")
+        terminal.drain("Jig · 模型配置", 10, "reopen model settings")
+        terminal.send("p9-switched\r")
+        terminal.drain("OpenAI 兼容服务地址", 10, "model endpoint field")
+        terminal.send(model_url + "\r")
+        terminal.drain("凭据环境变量名（无鉴权留空）", 10, "credential reference field")
+        terminal.send("PHASE9_MISSING_MODEL_CREDENTIAL\r")
+        terminal.drain("超时毫秒", 10, "timeout field")
+        terminal.send("\r")
+        terminal.drain("PHASE9_MISSING_MODEL_CREDENTIAL is missing", 10, "missing credential diagnostic")
+        assert latest_session(db) == (demo_id, demo_status, demo_version)
+        terminal.send("\r")
+        terminal.drain("OpenAI 兼容服务地址", 10, "retained endpoint field")
+        terminal.send("\r")
+        terminal.drain("凭据环境变量名（无鉴权留空）", 10, "correct credential reference")
+        terminal.send("\x15\r")
+        terminal.drain("超时毫秒", 10, "retained timeout field")
+        terminal.send("\r")
+        terminal.drain("模型设置已保存，请用 /new", 15, "successful mode switch")
+        assert latest_session(db) == (demo_id, demo_status, demo_version)
+
+        terminal.send("/new\r\r")
+        model_id, _, model_version = wait_new_session(db, demo_id, terminal=terminal)
+        if model_version == demo_version:
+            raise RuntimeError("new session did not bind the configured model")
+        terminal.drain("模型 OpenAI 兼容模型 · p9-switched", 15, "new session uses configured model")
+        calls = phase5.ModelHandler.request_count
+        terminal.send("/run\r\r")
+        terminal.drain("PLAN_LIVE_FRAGMENT_A", 25, "new session calls the configured endpoint")
+        terminal.drain("推进完成：paused", 45, "new task pauses")
+        if phase5.ModelHandler.request_count <= calls:
+            raise RuntimeError("new session did not request the configured model")
+
+        terminal.send("/switch " + demo_id + "\r")
+        terminal.drain(f"会话 {demo_id}  ·  ready", 15, "restore old demo")
+        calls = phase5.ModelHandler.request_count
+        terminal.send("/run\r\r")
+        terminal.drain("推进完成：paused", 30, "demo first step pause")
+        terminal.send("/continue\r\r")
+        terminal.drain(f"会话 {demo_id}  ·  completed", 30, "original demo runs after switch")
+        if state(binary, db, demo_id).get("workflow_version") != demo_version or phase5.ModelHandler.request_count != calls:
+            raise RuntimeError("existing demo changed binding or called the real model")
+    finally:
+        terminal.close()
+    print("demo switch PTY: cancel, invalid credential, in-process save and offline snapshot isolation passed")
+
+
+def mock_demo_acceptance(binary, root):
+    db = root / "stage9-mock-demo.db"
+    work = root / "stage9-mock-demo-work"
+    work.mkdir()
+    env = clean_env()
+    calls = phase5.ModelHandler.request_count
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    try:
+        terminal.drain("d 离线演示", 15, "demo selection")
+        terminal.send("d")
+        terminal.drain("模拟演示 · 固定 Mock API", 15, "simulated source label")
+        demo_id, _, version = latest_session(db)
+        terminal.resize(10, 50)
+        terminal.send("中文 /s")
+        terminal.drain("/switch", 10, "filtered command hint in narrow terminal")
+        terminal.send("\x1b[B")
+        terminal.drain("/sessions", 10, "select next command hint")
+        terminal.send("\r")
+        terminal.drain("中文 /sessions", 10, "complete without submitting")
+        if state(binary, db, demo_id)["revision"] != 0:
+            raise RuntimeError("command completion unexpectedly submitted input")
+        terminal.send("\x15")
+        terminal.send("/")
+        terminal.drain("/run", 10, "reopen command hint")
+        terminal.send("\x1b")
+        time.sleep(0.2)  # Let the terminal distinguish Esc from an Alt sequence.
+        terminal.send("\x15")
+        terminal.resize(40, 140)
+        terminal.send("你好\r")
+        terminal.drain("这是固定回复", 15, "first simulated conversation")
+        terminal.send("再说一点\r")
+        terminal.drain("已收到这一轮输入", 15, "second simulated conversation")
+        terminal.send("/task 模拟失败\r")
+        terminal.drain("正在生成演示结果", 15, "simulated streaming output")
+        terminal.drain("模拟] 工具调用", 15, "simulated tool call")
+        terminal.drain("推进完成：paused", 15, "first demo step pauses")
+        terminal.send("/continue\r\r")
+        terminal.drain("demo_failure", 15, "explicitly requested simulated failure")
+        terminal.drain("可恢复操作：retry", 15, "simulated failure recovery")
+    finally:
+        terminal.close()
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", demo_id], env, str(work))
+    try:
+        terminal.drain("模拟演示", 15, "reopened simulated session")
+        terminal.drain("可恢复操作：retry", 15, "reopened failure recovery")
+        terminal.send("/retry\r\r")
+        terminal.drain("重试授权完成：paused", 15, "authorize simulated retry")
+        terminal.send("/continue\r\r")
+        terminal.drain(f"会话 {demo_id}  ·  completed", 20, "finish recovered simulation")
+    finally:
+        terminal.close()
+    if state(binary, db, demo_id)["workflow_version"] != version or phase5.ModelHandler.request_count != calls:
+        raise RuntimeError("simulated session changed binding or called the model service")
+    if list(work.iterdir()):
+        raise RuntimeError("simulated tool modified the work directory")
+    print("mock demo PTY: multi-turn, streaming, tool events, pause, failure, restart and recovery passed")
 
 
 def local_acceptance(binary, root, model_url):
@@ -178,6 +356,8 @@ def local_acceptance(binary, root, model_url):
     saved_path = root / "stage9-saved-draft.json"
     env = clean_env()
     env.update(JIG_MODEL="jig-phase9-e2e", JIG_MODEL_BASE_URL=model_url)
+    log_dir = root / "local-tui-logs"
+    set_log_directory(env, log_dir)
     terminal = phase5.Terminal(
         [str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", old["session_id"]],
         env,
@@ -187,7 +367,21 @@ def local_acceptance(binary, root, model_url):
         terminal.drain(f"会话 {old['session_id']}  ·  ready", 15, "local session start")
 
         terminal.resize(10, 50)
-        terminal.send("/help\r")
+        terminal.send("未发送的中文草稿")
+        terminal.send("\x1bOP")
+        terminal.drain("工作流：/workflow", 10, "F1 opens help over a Chinese draft")
+        terminal.send("\x1b[B")
+        start = len(terminal.output)
+        terminal.send("\x1b")
+        terminal.drain("未发送的中文草稿", 10, "help restores the input draft", since=start)
+        terminal.send("\t3")
+        terminal.drain("│ 设置", 10, "keyboard opens settings over the draft")
+        terminal.send("\t\x1b[B\t")
+        terminal.send("\x1b")
+        terminal.drain("输入问题或任务；", 10, "close settings")
+        terminal.drain("未发送的中文草稿", 10, "settings restores the input draft")
+        terminal.send("\t\x15")
+        terminal.send("/help\r\r")
         terminal.drain("工作流：/workflow", 10, "compact help in a small terminal")
         terminal.resize(40, 140)
         terminal.send("\x1b")
@@ -228,7 +422,7 @@ def local_acceptance(binary, root, model_url):
         if not v2 or v2 == v1:
             raise RuntimeError(f"published workflow did not create a new active version: v1={v1}, v2={v2}")
 
-        terminal.send("/sessions\r")
+        terminal.send("/sessions\r\r")
         terminal.drain("本页", 10, "local session list")
         terminal.send("/find stage9-list-target\r")
         terminal.drain("已定位会话", 10, "cross-page session search")
@@ -238,15 +432,20 @@ def local_acceptance(binary, root, model_url):
             raise RuntimeError("publishing a workflow changed the existing session binding")
 
         previous_id = latest_session(db)[0]
-        terminal.send("/new\r")
+        terminal.send("/new\r\r")
         new_id, _, new_version = wait_new_session(db, previous_id, terminal=terminal)
         terminal.drain(f"会话 {new_id}  ·  ready", 15, "new local session")
         if new_version != v2:
             raise RuntimeError(f"new session bound {new_version}, expected active {v2}")
+        phase5.ModelHandler.fail_next_model = True
         terminal.send("阶段九中文输入验收\r")
-        terminal.drain("paused", 45, "Chinese task and step pause")
+        terminal.drain("可恢复操作：retry", 30, "local failure and retry diagnostic")
+        terminal.send("/retry\r\r")
+        terminal.drain("重试授权完成：ready", 10, "local retry authorization")
+        terminal.send("/run\r\r")
+        terminal.drain("paused", 45, "Chinese task and step pause after retry")
         refresh_history(terminal, "阶段九中文输入验收", "durable Chinese history")
-        terminal.send("/continue\r")
+        terminal.send("/continue\r\r")
         terminal.drain(f"会话 {new_id}  ·  completed", 45, "new session completion")
         if state(binary, db, new_id).get("workflow_version") != v2:
             raise RuntimeError("new session version changed while resuming")
@@ -256,6 +455,7 @@ def local_acceptance(binary, root, model_url):
     finally:
         terminal.close()
 
+    assert_isolated_log(terminal, log_dir, "mode=local", 'msg="jig model call"', "error_code=model_request_failed")
     if state(binary, db, old["session_id"]).get("workflow_version") != v1:
         raise RuntimeError("old session no longer uses its original workflow snapshot")
     print("local PTY: keyboard navigation, session search/history, Chinese input, workflow edit/validation/publication and version isolation passed")
@@ -290,14 +490,17 @@ def remote_acceptance(binary, root, model_url):
 
     draft_path = root / "stage9-remote-draft.json"
     write_workflow(draft_path, workflow(model_url, "Remote edited prompt."))
+    env = clean_env()
+    log_dir = root / "remote-tui-logs"
+    set_log_directory(env, log_dir)
     terminal = phase5.Terminal(
         [str(binary), "--db", str(root / "client-must-not-be-used.db"), "tui", "--server", f"http://127.0.0.1:{proxy_port}", "--workdir", str(client_work), "--session", old["session_id"]],
-        clean_env(),
+        env,
         str(root),
     )
     try:
         terminal.drain(f"会话 {old['session_id']}  ·  ready", 18, "remote session start")
-        terminal.send("/sessions\r")
+        terminal.send("/sessions\r\r")
         terminal.drain("本页", 10, "remote session list path scope")
         terminal.send("/find stage9-remote-list-target\r")
         terminal.drain("已定位会话", 12, "remote session search")
@@ -323,12 +526,13 @@ def remote_acceptance(binary, root, model_url):
         new_command_start = len(terminal.output)
         terminal.send("/new")
         terminal.drain("> /new", 8, "remote new-session command entered", since=new_command_start)
-        terminal.send("\r")
+        terminal.send("\r\r")
         new_id, _, new_version = wait_new_session(db, previous_id, timeout=18, terminal=terminal)
         terminal.drain(f"会话 {new_id}  ·  ready", 18, "remote session creation")
         if new_version != v2:
             raise RuntimeError(f"remote new session bound {new_version}, expected {v2}")
 
+        assert_dialogue_waits(terminal, binary, db, new_id)
         request_start = phase5.ModelHandler.request_count
         stream_path = f"/api/v1/sessions/{new_id}/events/stream"
         deadline = time.monotonic() + 8
@@ -346,9 +550,9 @@ def remote_acceptance(binary, root, model_url):
         if len(session_streams) < 2:
             raise RuntimeError(f"remote SSE did not reconnect automatically: {Proxy.stream_path_values}")
         refresh_history(terminal, "远程断线恢复中文任务", "remote durable history")
-        terminal.send("/continue\r")
+        terminal.send("/continue\r\r")
         terminal.drain(f"会话 {new_id}  ·  completed", 50, "remote resume after reconnect")
-        expected_calls = 4
+        expected_calls = 5
         actual_calls = phase5.ModelHandler.request_count - request_start
         if actual_calls != expected_calls:
             raise RuntimeError(f"remote stream recovery changed model call count: {actual_calls}, expected {expected_calls}")
@@ -368,6 +572,7 @@ def remote_acceptance(binary, root, model_url):
             server.kill()
             server.wait()
 
+    assert_isolated_log(terminal, log_dir, "mode=remote", "operation=event_stream", "error_code=operation_failed")
     print("remote PTY: server paths, session/history operations, remote workflow publication, disconnect cursor recovery and pinned versions passed")
 
 
@@ -477,6 +682,8 @@ def main(binary):
             root = Path(temporary)
             model_url = f"http://127.0.0.1:{model_port}/v1"
             first_start_acceptance(binary, root, model_url)
+            mock_demo_acceptance(binary, root)
+            demo_to_model_acceptance(binary, root, model_url)
             local_acceptance(binary, root, model_url)
             remote_acceptance(binary, root, model_url)
             editor_close_acceptance(binary, root, model_url)

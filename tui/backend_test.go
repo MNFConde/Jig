@@ -591,12 +591,12 @@ func nextBackendItem(t *testing.T, stream <-chan StreamItem) StreamItem {
 	}
 }
 
-func TestTaskAppendConnectionLossDoesNotResendOrAdvance(t *testing.T) {
+func TestInputConnectionLossDoesNotResendOrAdvance(t *testing.T) {
 	var posts atomic.Int32
 	var advances atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/messages"):
+		case strings.HasSuffix(r.URL.Path, "/input"):
 			posts.Add(1)
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {

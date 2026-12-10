@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -36,6 +37,8 @@ type actionMsg struct {
 	state      session.Session
 	err        error
 	name       string
+	inputKind  string
+	inputRun   bool
 }
 type refreshMsg struct {
 	generation uint64
@@ -131,6 +134,7 @@ type model struct {
 	events                    []session.Event
 	cursor                    int64
 	input                     textinput.Model
+	commandHint               commandHint
 	viewport                  viewport.Model
 	width                     int
 	height                    int
@@ -149,8 +153,15 @@ type model struct {
 	newSession                bool
 	demoAllowed               bool
 	modelAllowed              bool
+	preferOfflineDemo         bool
+	requireModelChoice        bool
 	page                      page
 	previousPage              page
+	modalBasePage             page
+	modalBaseNavFocused       bool
+	modalInput                textinput.Model
+	modalScroll               int
+	modalScrollFocused        bool
 	navFocused                bool
 	navSelection              int
 	sessions                  []session.SessionSummary
@@ -166,6 +177,7 @@ type model struct {
 	runtimeSettingsError      string
 	runtimeSettingsGeneration uint64
 	runtimeModelPendingInput  string
+	runtimeModelSetup         *setupModel
 }
 
 // Run opens or creates a session and runs the interactive interface.
@@ -179,15 +191,15 @@ func RunWithOptions(ctx context.Context, backend Backend, workDir, sessionID str
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	input := textinput.New()
-	input.Placeholder = "输入任务开始；暂停时按 Enter 继续；/switch ID 切换"
+	input.Placeholder = "输入问题或任务 · /task 明确提交任务"
 	input.Prompt = "> "
 	input.CharLimit = 12000
 	input.Focus()
 	m := model{ctx: runCtx, backend: backend, editorOptions: options, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
 	m.newSession = sessionID == ""
-	if selected, ok := backend.(interface{ OfflineSelected() bool }); ok {
-		m.demoAllowed = selected.OfflineSelected()
-	}
+	m.preferOfflineDemo = options.PreferOfflineDemo
+	m.demoAllowed = m.preferOfflineDemo
+	m.requireModelChoice = options.RequireModelChoice
 	program := tea.NewProgram(&m, tea.WithContext(runCtx), tea.WithAltScreen())
 	_, err := program.Run()
 	if err != nil {
@@ -218,7 +230,11 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 		var state session.Session
 		var err error
 		if create {
-			state, err = m.backend.Create(m.ctx, m.workDir)
+			if demo, ok := m.backend.(DemoBackend); ok && m.preferOfflineDemo {
+				state, err = demo.CreateDemo(m.ctx, m.workDir)
+			} else {
+				state, err = m.backend.Create(m.ctx, m.workDir)
+			}
 		} else {
 			state, err = m.backend.Status(m.ctx, id)
 		}
@@ -403,6 +419,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.Width = max(1, msg.Width-4)
+		if m.runtimeModelSetup != nil {
+			m.runtimeModelSetup.input.Width = max(1, min(68, msg.Width-8))
+		}
+		m.modalInput.Width = max(1, min(68, msg.Width-8))
 		m.syncViewport()
 		return m, nil
 	case loadedMsg:
@@ -410,6 +430,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.loading = false
+		m.logOperation("load_session", msg.err)
 		if msg.err != nil {
 			if msg.state.ID != "" && msg.state.ID != m.state.ID {
 				m.state = msg.state
@@ -436,7 +457,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.partial.Reset()
 		m.partialOp = ""
 		m.status = "会话已打开"
-		m.log = append(m.log, "内置工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其定义运行。")
+		if m.definition.Simulation == "mock-v1" {
+			m.log = append(m.log, "[模拟] 演示使用固定响应和预设工具结果，不访问工作目录。")
+		} else {
+			m.log = append(m.log, "内置工作流仅支持只读调查，不修改文件或执行命令；自定义工作流按其定义运行。")
+		}
 		if m.newSession && m.definition.Model == nil && !m.demoAllowed {
 			m.status = "工作流使用离线演示（固定响应）；输入 /demo 明确选择后才能操作"
 		}
@@ -454,6 +479,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.inFlight = false
+		m.logOperation(msg.name, msg.err)
 		if msg.state.ID != "" && msg.state.Revision >= m.state.Revision {
 			m.state = msg.state
 		}
@@ -466,11 +492,18 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.partial.Reset()
 			m.partialOp = ""
 		} else {
-			if msg.name == "开始任务" && msg.state.ID != "" {
+			if msg.inputKind == "task" && msg.inputRun && msg.state.ID == m.state.ID &&
+				msg.state.Revision == m.state.Revision && m.state.Status == "ready" && m.state.Clarification == nil {
 				id, revision := msg.state.ID, msg.state.Revision
 				return m, m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
 			}
 			m.status = fmt.Sprintf("%s完成：%s（revision %d）", msg.name, m.state.Status, m.state.Revision)
+			if msg.inputKind == "task" {
+				m.status = "已记录任务或回复，输入 /run 或 /continue 推进"
+			}
+			if m.state.Clarification != nil {
+				m.status = "等待澄清，请回复后再推进"
+			}
 			m.partial.Reset()
 			m.partialOp = ""
 			m.activeNode, m.activeStep = "", 0
@@ -491,6 +524,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refresh()
 		}
 		if msg.err != nil {
+			m.logOperation("refresh_session", msg.err)
 			m.status = "状态读取失败：" + msg.err.Error()
 			return m, nil
 		}
@@ -560,6 +594,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.runtimeSettingsBusy = false
 		if msg.err != nil {
 			m.runtimeSettingsError = msg.err.Error()
+			if form := m.runtimeModelSetup; form != nil && form.done {
+				form.done = false
+				form.diagnostic = msg.err.Error()
+				form.showField(1)
+				return m, form.Init()
+			}
 			m.status = "运行配置读取/调整失败；可用 /settings refresh 重试"
 			if m.runtimeModelPendingInput != "" {
 				m.runtimeModelPendingInput = ""
@@ -573,17 +613,30 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.runtimeSettingsError = ""
 		if msg.updated {
 			m.status = "本地默认工作流模型设置已更新；仅影响后续新会话"
+			if runtimeValue(msg.settings.Values, "model").Value != "" {
+				m.preferOfflineDemo = false
+				m.requireModelChoice = false
+				m.status = "模型设置已保存，请用 /new 创建使用新模型的会话"
+			}
+			if m.runtimeModelSetup != nil {
+				m.runtimeModelSetup = nil
+				m.closeModal()
+				return m, m.input.Focus()
+			}
 		} else {
 			m.status = "运行配置已刷新"
 		}
 		if m.runtimeModelPendingInput != "" {
 			pending := m.runtimeModelPendingInput
 			m.runtimeModelPendingInput = ""
-			_, model, err := parseSettingsCommand(pending, m.runtimeSettings)
+			action, model, err := parseSettingsCommand(pending, m.runtimeSettings)
 			if err != nil {
 				m.status = err.Error()
 				m.syncViewport()
 				return m, nil
+			}
+			if action == "configure" {
+				return m, m.openRuntimeModelSetup()
 			}
 			return m, m.updateRuntimeModel(model)
 		}
@@ -625,6 +678,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if item.Error != nil {
+			m.logOperation("event_stream", item.Error)
 			m.streamLost = true
 			m.log = append(m.log, mutedStyle.Render("[流中断] 临时输出已丢弃，正在续接持久事件"))
 			m.partial.Reset()
@@ -694,9 +748,31 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		}
+		if form := m.runtimeModelSetup; form != nil {
+			if form.done {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEsc {
+				m.runtimeModelSetup = nil
+				m.status = "已取消模型配置"
+				return m, m.modalInput.Focus()
+			}
+			_, cmd := form.Update(msg)
+			if form.done {
+				return m, m.updateRuntimeModel(form.result)
+			}
+			return m, cmd
+		}
 		if msg.Type == tea.KeyF1 {
 			m.showHelp()
-			return m, m.input.Focus()
+			return m, nil
+		}
+		if m.page == pageHelp || m.page == pageSettings {
+			return m, m.updateModalKey(msg)
+		}
+		if !m.navFocused && m.commandHintKey(msg) {
+			m.syncViewport()
+			return m, nil
 		}
 		if msg.Type == tea.KeyTab {
 			m.navFocused = !m.navFocused
@@ -782,13 +858,14 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			text := strings.TrimSpace(m.input.Value())
 			m.input.Reset()
+			m.commandHint = commandHint{}
 			m.input.Focus()
 			m.exitPending = false
 			if text == "" {
 				if m.page == pageSessions && len(m.sessions) > 0 && m.sessionIndex < len(m.sessions) {
 					return m, m.openSession(m.sessions[m.sessionIndex].ID)
 				}
-				if m.state.Status == "paused" {
+				if m.state.Status == "paused" && m.state.Clarification == nil {
 					return m, m.submit("/continue")
 				}
 				return m, nil
@@ -810,14 +887,47 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	}
+	if form := m.runtimeModelSetup; form != nil {
+		_, cmd := form.Update(message)
+		return m, cmd
+	}
+	if m.page == pageSettings {
+		var cmd tea.Cmd
+		m.modalInput, cmd = m.modalInput.Update(message)
+		return m, cmd
+	}
 	var cmd tea.Cmd
+	oldValue, oldPosition := m.input.Value(), m.input.Position()
 	m.input, cmd = m.input.Update(message)
+	if m.input.Value() != oldValue || m.input.Position() != oldPosition {
+		m.refreshCommandHint()
+		m.syncViewport()
+	}
 	return m, cmd
 }
 
 func (m *model) setPage(next page) {
+	if next != pageSettings && m.runtimeModelPendingInput == "/settings model" {
+		m.runtimeModelPendingInput = ""
+	}
 	if next == pageHelp {
 		m.showHelp()
+		return
+	}
+	if next == pageSettings {
+		if m.page != pageSettings && m.page != pageHelp {
+			m.modalBasePage = m.page
+			m.modalBaseNavFocused = m.navFocused
+		}
+		m.page = pageSettings
+		m.modalScroll = 0
+		m.modalScrollFocused = false
+		m.modalInput = textinput.New()
+		m.modalInput.Prompt = "> "
+		m.modalInput.Placeholder = "/settings model 或 /settings refresh"
+		m.modalInput.CharLimit = 12000
+		m.modalInput.Width = max(1, min(68, m.width-8))
+		m.modalInput.Focus()
 		return
 	}
 	m.page = next
@@ -834,10 +944,13 @@ func (m *model) setPage(next page) {
 func (m *model) showHelp() {
 	if m.page != pageHelp {
 		m.previousPage = m.page
+		if m.page != pageSettings {
+			m.modalBasePage = m.page
+			m.modalBaseNavFocused = m.navFocused
+		}
 	}
 	m.page = pageHelp
-	m.navFocused = false
-	m.syncViewport()
+	m.modalScroll = 0
 }
 
 func (m *model) submit(text string) tea.Cmd {
@@ -858,6 +971,11 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	}
 	if len(fields) > 0 && fields[0] == "/demo" {
+		if m.requireModelChoice {
+			m.requireModelChoice = false
+			m.preferOfflineDemo = true
+			m.status = "已为后续新会话选择离线演示"
+		}
 		if m.newSession && m.definition.Model == nil {
 			m.demoAllowed = true
 			m.status = "已选择离线演示（固定响应，非真实模型）"
@@ -871,23 +989,46 @@ func (m *model) submit(text string) tea.Cmd {
 	if len(fields) > 0 && strings.HasPrefix(fields[0], "/") {
 		switch fields[0] {
 		case "/run", "/continue":
+			if m.state.Clarification != nil {
+				m.status = "请先回复待澄清的问题"
+				return nil
+			}
 			if m.inFlight || m.state.ID == "" {
 				return nil
 			}
 			id, revision := m.state.ID, m.state.Revision
 			return m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
+		case "/task", "/add":
+			task := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
+			if task == "" {
+				m.status = "用法：" + fields[0] + " TEXT"
+				return nil
+			}
+			if fields[0] == "/add" {
+				if m.state.Clarification != nil {
+					m.status = "请直接回复待澄清的问题"
+					return nil
+				}
+				if m.inFlight || m.state.ID == "" {
+					return nil
+				}
+				id, revision := m.state.ID, m.state.Revision
+				return m.perform("追加消息", func() (session.Session, error) { return m.backend.Append(m.ctx, id, revision, task) })
+			}
+			return m.sendInput(task, "task")
 		case "/new":
 			if m.runtimeSettingsBusy {
 				m.status = "运行模型设置正在应用；完成后再新建会话"
 				return nil
 			}
+			if m.requireModelChoice {
+				m.status = "请先用 /settings model 配置模型，或用 /demo 选择离线演示"
+				return nil
+			}
 			m.setPage(pageSessions)
 			m.newSession = true
 			m.modelAllowed = false
-			m.demoAllowed = false
-			if selected, ok := m.backend.(interface{ OfflineSelected() bool }); ok {
-				m.demoAllowed = selected.OfflineSelected()
-			}
+			m.demoAllowed = m.preferOfflineDemo
 			m.inFlight = false
 			m.loading = true
 			m.status = "正在创建会话…"
@@ -1050,6 +1191,9 @@ func (m *model) submit(text string) tea.Cmd {
 			if action == "refresh" {
 				return m.refreshRuntimeSettings()
 			}
+			if action == "configure" {
+				return m.openRuntimeModelSetup()
+			}
 			if selectedModel != nil && !m.runtimeSettingsLoaded {
 				m.runtimeModelPendingInput = text
 				cmd := m.refreshRuntimeSettings()
@@ -1077,16 +1221,27 @@ func (m *model) submit(text string) tea.Cmd {
 			return nil
 		}
 	}
-	if m.inFlight || m.state.ID == "" {
-		m.status = "当前不能追加消息"
+	return m.sendInput(text, "auto")
+}
+
+func (m *model) sendInput(text, intent string) tea.Cmd {
+	if m.inFlight || m.state.ID == "" || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	backend, ok := m.backend.(InputBackend)
+	if !ok {
+		m.status = "当前后端不支持对话输入。可用 /add TEXT 追加消息，再用 /run 推进"
 		return nil
 	}
 	id, revision := m.state.ID, m.state.Revision
-	name := "追加消息"
-	if m.state.Status == "ready" {
-		name = "开始任务"
+	generation := m.generation
+	m.inFlight = true
+	m.status = "正在处理输入…"
+	return func() tea.Msg {
+		turn, err := backend.Input(m.ctx, id, revision, text, intent)
+		return actionMsg{generation: generation, sessionID: id, state: turn.Session, err: err, name: "处理输入",
+			inputKind: turn.Kind, inputRun: hasRecovery(turn.Recovery, "run")}
 	}
-	return m.perform(name, func() (session.Session, error) { return m.backend.Append(m.ctx, id, revision, text) })
 }
 
 func (m *model) failure() tea.Cmd {
@@ -1107,8 +1262,22 @@ type failureMsg struct {
 }
 
 func (m *model) View() string {
+	if m.page == pageHelp || m.page == pageSettings {
+		background := *m
+		background.page = m.modalBasePage
+		background.navFocused = m.modalBaseNavFocused
+		background.syncViewport()
+		return m.modalView(background.baseView())
+	}
+	return m.baseView()
+}
+
+func (m *model) baseView() string {
 	var b strings.Builder
 	pageTitle := "Jig · 交互 TUI · " + m.pageName()
+	if m.definition.Simulation == "mock-v1" {
+		pageTitle += " · 模拟演示"
+	}
 	if m.loading && m.state.ID == "" {
 		b.WriteString(headingStyle.Render(fitText(pageTitle, m.width)))
 		b.WriteByte('\n')
@@ -1142,6 +1311,9 @@ func (m *model) View() string {
 				dir = "未知（服务端未提供）"
 			}
 			modelStatus := "离线演示（固定响应，非真实模型）"
+			if m.definition.Simulation == "mock-v1" {
+				modelStatus = "模拟演示 · 固定 Mock API（无真实工具）"
+			}
 			if m.definition.Model != nil {
 				modelStatus = "OpenAI 兼容模型 · " + m.definition.Model.Model
 			}
@@ -1157,7 +1329,9 @@ func (m *model) View() string {
 		}
 	}
 	status := m.status
-	if m.state.Status == "paused" {
+	if m.state.Clarification != nil {
+		status = "等待澄清 · " + m.state.Clarification.Text
+	} else if m.state.Status == "paused" {
 		status = "已暂停 · 按 Enter 继续 · " + status
 	}
 	b.WriteString(mutedStyle.Render(fitText(status, m.width)))
@@ -1189,6 +1363,10 @@ func (m *model) View() string {
 	if !compact {
 		b.WriteString("\n\n")
 	} else {
+		b.WriteByte('\n')
+	}
+	for _, line := range m.commandHintLines() {
+		b.WriteString(line)
 		b.WriteByte('\n')
 	}
 	b.WriteString(m.input.View())
@@ -1231,16 +1409,18 @@ func (m *model) pageContent() []string {
 	case pageSessions:
 		lines := []string{"↑↓选择 · Enter 打开/恢复 · /sessions [next|prev] 分页 · /find 关键词 搜索 · /history 刷新历史 · /new 新建"}
 		if m.state.ID != "" {
-			switch m.state.Status {
-			case "paused":
+			switch {
+			case m.state.Clarification != nil:
+				lines = append(lines, "当前会话等待澄清，请直接回复问题。")
+			case m.state.Status == "paused":
 				lines = append(lines, "当前会话已暂停：按 Enter 或 /continue 推进一次。")
-			case "failed":
+			case m.state.Status == "failed":
 				if hasRecovery(m.recovery, "retry") {
 					lines = append(lines, "当前会话失败：/failure 查看诊断；当前可用 /retry [动作键]。")
 				} else {
 					lines = append(lines, "当前会话失败：/failure 查看诊断；暂无可用的自动恢复操作。")
 				}
-			case "pending_confirmation":
+			case m.state.Status == "pending_confirmation":
 				available := make([]string, 0, len(m.recovery))
 				for _, operation := range m.recovery {
 					switch operation {
@@ -1255,9 +1435,9 @@ func (m *model) pageContent() []string {
 				} else {
 					lines = append(lines, "动作结果待确认："+strings.Join(available, " 或 ")+"；用户需明确选择。")
 				}
-			case "ready":
+			case m.state.Status == "ready":
 				lines = append(lines, "当前会话可追加消息；/run 推进一个步骤。")
-			case "completed":
+			case m.state.Status == "completed":
 				lines = append(lines, "当前会话已完成；历史记录可在下方滚动查看。")
 			}
 		}
@@ -1284,11 +1464,20 @@ func (m *model) pageContent() []string {
 			"会话：/new /sessions /find /switch ID /history。",
 			"工作流：/workflow；/workflow set model.FIELD JSON_VALUE 或 nodes.ID.prompt JSON_STRING。",
 			"网页：/workflow editor；保存：/workflow save PATH；外部地址需确认同一数据库，返回用 /workflow editor returned。",
-			"设置：/settings refresh；本地可用 /settings model JSON 或 /settings model off 调整后续默认会话。",
-			"失败：/failure /confirm KEY JSON /retry；/demo /model；输入任务；暂停按 Enter继续；Ctrl+C退出。",
+			"设置：/settings model 打开本地模型表单；/settings refresh 刷新设置。",
+			"对话：直接输入或回复问题；/task TEXT 明确提交任务；/run 和 /continue 推进。",
+			"失败：/failure /confirm KEY JSON /retry；/demo /model；Ctrl+C退出。",
 		}
 	default:
-		return []string{"输入任务开始；用 Tab 选择会话、工作流或设置。"}
+		if m.definition.Simulation == "mock-v1" {
+			return []string{"模拟演示 · /task 开始 · /task 模拟失败 可体验恢复 · /settings model 配置模型"}
+		}
+		if m.state.ID != "" && m.definition.Model == nil {
+			if _, local := m.backend.(RuntimeModelBackend); local {
+				return []string{"离线演示 · 输入 /settings model 配置真实模型；保存后用 /new 创建会话。"}
+			}
+		}
+		return []string{"输入问题或任务；用 Tab 选择会话、工作流或设置。"}
 	}
 }
 
@@ -1336,6 +1525,10 @@ func (m *model) showCurrentStep() bool {
 }
 
 func (m *model) fixedRows() int {
+	return m.baseFixedRows() + len(m.commandHintLines())
+}
+
+func (m *model) baseFixedRows() int {
 	if m.compactLayout() {
 		// title, status, navigation, input and footer
 		rows := 5 + len(m.pageContent())
@@ -1579,8 +1772,19 @@ func renderEvent(event session.Event) string {
 		return value
 	}
 	switch event.Type {
-	case "message":
+	case "message", "input_message":
+		if string(data["derived"]) == "true" {
+			return fmt.Sprintf("[%d] 任务上下文：%s", event.Seq, textValue("text"))
+		}
 		return fmt.Sprintf("[%d] 你：%s", event.Seq, textValue("text"))
+	case "conversation_reply":
+		return fmt.Sprintf("[%d] Agent：%s", event.Seq, textValue("text"))
+	case "mock_tool_call":
+		return fmt.Sprintf("[%d] [模拟] 工具调用 %s：%s", event.Seq, textValue("tool"), textValue("arguments"))
+	case "mock_tool_result":
+		return fmt.Sprintf("[%d] [模拟] 工具结果 %s：%s", event.Seq, textValue("tool"), textValue("result"))
+	case "clarification_requested":
+		return fmt.Sprintf("[%d] 请澄清：%s", event.Seq, textValue("text"))
 	case "plan", "phase":
 		return fmt.Sprintf("[%d] Agent [%s]：%s", event.Seq, event.NodeID, textValue("agent_response"))
 	case "split":
@@ -1588,12 +1792,40 @@ func renderEvent(event session.Event) string {
 	case "command":
 		return fmt.Sprintf("[%d] 命令 [%s]：%s", event.Seq, event.NodeID, string(event.Data))
 	case "failure_diagnostic", "invalid_plan":
-		return errorStyle.Render(fmt.Sprintf("[%d] 失败 [%s]：%s", event.Seq, event.Type, string(event.Data)))
+		code, message := textValue("code"), textValue("message")
+		if message == "" {
+			message = "失败原因未知；请检查配置和服务状态。"
+		}
+		return errorStyle.Render(fmt.Sprintf("[%d] 失败 [%s] 节点 %s · 步骤 %d：%s", event.Seq, code, event.NodeID, event.Step, message))
 	case "step_paused", "paused", "workflow_completed", "completed", "failed", "pending_confirmation", "step_completed":
 		return fmt.Sprintf("[%d] %s · %s", event.Seq, event.Type, event.NodeID)
 	default:
 		return fmt.Sprintf("[%d] %s · %s", event.Seq, event.Type, event.NodeID)
 	}
+}
+
+func (m *model) logOperation(operation string, err error) {
+	logger := m.editorOptions.Logger
+	if logger == nil {
+		return
+	}
+	mode := "local"
+	if _, remote := m.backend.(*HTTPBackend); remote {
+		mode = "remote"
+	}
+	if err == nil {
+		logger.Info("jig tui operation", "mode", mode, "operation", operation, "status", "ok")
+		return
+	}
+	code := "operation_failed"
+	var apiError *httpAPIError
+	if errors.As(err, &apiError) {
+		switch apiError.Code {
+		case "invalid_request", "not_found", "conflict", "pending_confirmation", "invalid_plan", "execution_error", "internal_error":
+			code = apiError.Code
+		}
+	}
+	logger.Warn("jig tui operation", "mode", mode, "operation", operation, "status", "error", "error_code", code)
 }
 
 func shortID(id string) string {

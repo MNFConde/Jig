@@ -71,6 +71,32 @@ func (m *model) updateRuntimeModel(model *workflow.ModelConfig) tea.Cmd {
 	}
 }
 
+func (m *model) openRuntimeModelSetup() tea.Cmd {
+	if _, ok := m.backend.(RuntimeModelBackend); !ok || m.runtimeSettings.ReadOnly {
+		m.status = "远程服务端运行配置为只读；请在服务端入口调整，或编辑并发布工作流模型设置"
+		m.syncViewport()
+		return nil
+	}
+	if m.runtimeSettingsBusy {
+		m.status = "运行模型设置正在应用，请稍候"
+		return nil
+	}
+	if !m.runtimeSettingsLoaded {
+		m.runtimeModelPendingInput = "/settings model"
+		return m.refreshRuntimeSettings()
+	}
+	fields := make(map[string]string, len(setupNames))
+	for _, key := range setupNames {
+		fields[key] = runtimeValue(m.runtimeSettings.Values, key).Value
+	}
+	form := newSetupModel(fields, "", runtimeSetupModel)
+	form.inSession = true
+	form.showField(1)
+	form.input.Width = max(1, m.width-4)
+	m.runtimeModelSetup = form
+	return form.Init()
+}
+
 func parseRuntimeModel(raw string, current RuntimeSettings) (*workflow.ModelConfig, error) {
 	type modelInput struct {
 		Model     *string `json:"model"`
@@ -144,7 +170,7 @@ func (m *model) settingsPageContent() []string {
 		}
 		return []string{"远程 TUI：客户端连接与服务端配置分列显示；服务端配置只读。", "/settings refresh 重试；服务端调整走其 CLI/JIG_ 环境或工作流发布。"}
 	}
-	return []string{"本地进程：下方显示运行配置有效值及来源。", "/settings model JSON_OBJECT · /settings model off · /settings refresh", "凭据只填写环境变量名；配置仅影响本进程后续默认工作流新会话。"}
+	return []string{"本地进程：下方显示运行配置有效值及来源。", "/settings model 打开模型表单 · /settings refresh 刷新", "/settings model JSON_OBJECT 或 /settings model off 可直接调整设置。"}
 }
 
 func (m *model) settingsLogLines() []string {
@@ -171,6 +197,7 @@ func (m *model) settingsLogLines() []string {
 			lines = append(lines, "服务端运行配置（只读；读取配置不检查模型连通性）：")
 		}
 	} else {
+		lines = append(lines, "/settings model 打开模型表单。保存后用 /new 创建新会话。")
 		lines = append(lines, "本地运行配置（来源为启动参数、JIG_ 环境变量、默认值或本次 TUI）：")
 	}
 	for _, item := range []struct{ label, key string }{
@@ -231,7 +258,9 @@ func (m *model) runtimeSettingsErrorLine() string {
 
 func (m *model) sessionModelInfo() []string {
 	var lines []string
-	if m.definition.Model == nil {
+	if m.definition.Simulation == "mock-v1" {
+		lines = append(lines, "会话绑定模型：模拟演示（固定 Mock API，无真实工具）")
+	} else if m.definition.Model == nil {
 		lines = append(lines, "会话绑定模型：未配置（固定响应/离线演示）")
 	} else {
 		model := m.definition.Model
@@ -263,6 +292,9 @@ func parseSettingsCommand(text string, current RuntimeSettings) (string, *workfl
 	if len(fields) == 1 || len(fields) == 2 && fields[1] == "refresh" {
 		return "refresh", nil, nil
 	}
+	if len(fields) == 2 && fields[1] == "model" {
+		return "configure", nil, nil
+	}
 	if len(fields) == 3 && fields[1] == "model" && fields[2] == "off" {
 		return "update", nil, nil
 	}
@@ -274,5 +306,5 @@ func parseSettingsCommand(text string, current RuntimeSettings) (string, *workfl
 			return "update", model, err
 		}
 	}
-	return "", nil, fmt.Errorf("用法：/settings [refresh|model off|model JSON_OBJECT]")
+	return "", nil, fmt.Errorf("用法：/settings [refresh|model|model off|model JSON_OBJECT]")
 }

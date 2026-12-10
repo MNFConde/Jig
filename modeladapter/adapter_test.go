@@ -17,10 +17,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"jig/workflow"
 )
+
+func TestRespondToInputHandlesModelResponses(t *testing.T) {
+	var status int
+	var answer string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != 0 {
+			http.Error(w, "private upstream detail", status)
+			return
+		}
+		writeMessage(t, w, answer)
+	}))
+	defer server.Close()
+	config := workflow.ModelConfig{Model: "mock", BaseURL: server.URL + "/v1", TimeoutMS: 2000}
+	answer = `{"kind":"clarification","text":"请补充范围"}`
+	got, err := RespondToInput(context.Background(), config, "帮我处理")
+	if err != nil || got != answer {
+		t.Fatalf("response=%q err=%v", got, err)
+	}
+	answer = " "
+	if _, err := RespondToInput(context.Background(), config, "你好"); !errors.Is(err, ErrModelRequest) {
+		t.Fatalf("empty response error=%v", err)
+	}
+	status = http.StatusUnauthorized
+	if _, err := RespondToInput(context.Background(), config, "你好"); !errors.Is(err, ErrModelRequest) || strings.Contains(err.Error(), "private upstream detail") {
+		t.Fatalf("unsafe request error=%v", err)
+	}
+	config.APIKeyEnv = "JIG_TEST_MISSING_INPUT_KEY"
+	t.Setenv(config.APIKeyEnv, "")
+	if _, err := RespondToInput(context.Background(), config, "你好"); err == nil {
+		t.Fatal("missing credential accepted")
+	}
+}
 
 func TestAgentUsesReadToolAndReviewSpecialist(t *testing.T) {
 	dir := t.TempDir()
@@ -163,6 +196,24 @@ func TestSensitiveServerErrorIsSanitized(t *testing.T) {
 	}
 }
 
+func TestFailureCategoriesNeverExposeUpstreamDetails(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{401, "authentication"}, {404, "configuration"}, {429, "rate_limit"}, {500, "service"}, {418, "unknown"},
+	} {
+		err := safeFailure(ErrModelRequest, &openai.APIError{HTTPStatusCode: tc.status, Message: "secret response"})
+		if !errors.Is(err, ErrModelRequest) || FailureReason(err) != tc.want || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("status %d: %v, reason %q", tc.status, err, FailureReason(err))
+		}
+		specialist := safeFailure(ErrSpecialist, err)
+		if !errors.Is(specialist, ErrSpecialist) || FailureReason(specialist) != tc.want || strings.Contains(specialist.Error(), "secret") {
+			t.Fatalf("specialist status %d: %v", tc.status, specialist)
+		}
+	}
+}
+
 func TestForDefinitionWithoutModelUsesFixedAgent(t *testing.T) {
 	agent, err := ForDefinition(context.Background(), nil, t.TempDir())
 	if err != nil {
@@ -179,7 +230,7 @@ func TestForDefinitionWithModelReportsMissingCredential(t *testing.T) {
 	_, err := ForDefinition(context.Background(), &workflow.ModelConfig{
 		Model: "mock-model", BaseURL: "http://127.0.0.1:1/v1", APIKeyEnv: "JIG_TEST_EMPTY_MODEL_KEY",
 	}, t.TempDir())
-	if err == nil || err.Error() != `model credential environment variable "JIG_TEST_EMPTY_MODEL_KEY" is empty` {
+	if err == nil || !strings.Contains(err.Error(), `model.api_key_env`) || !strings.Contains(err.Error(), `JIG_TEST_EMPTY_MODEL_KEY`) {
 		t.Fatalf("missing credential error = %v", err)
 	}
 }

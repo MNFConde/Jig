@@ -94,7 +94,7 @@ func Resolve(explicit map[string]string, lookup func(string) (string, bool), def
 			return invalid("api-key-env", "must name an environment variable")
 		}
 		if key, ok := lookup(name); !ok || key == "" {
-			return invalid("api-key-env", "referenced credential is missing or empty")
+			return invalid("api-key-env", fmt.Sprintf("credential environment variable %s is missing or empty; set it in the Jig process environment", name))
 		}
 	}
 	n, err := strconv.Atoi(values["model-timeout-ms"].Value)

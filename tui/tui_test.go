@@ -63,6 +63,11 @@ func (b *testBackend) Status(_ context.Context, id string) (session.Session, err
 	b.statusID = id
 	return session.Session{ID: id, Status: "ready"}, nil
 }
+func (b *testBackend) Input(ctx context.Context, id string, revision int64, text, _ string) (session.InputResult, error) {
+	state, err := b.Append(ctx, id, revision, text)
+	return session.InputResult{Kind: "task", Session: state, Recovery: []string{"run"}}, err
+}
+
 func (b *testBackend) Append(_ context.Context, id string, revision int64, text string) (session.Session, error) {
 	b.appendedID, b.appendedRevision, b.appendedText = id, revision, text
 	return session.Session{ID: id, Revision: revision + 1, Status: "ready"}, b.appendErr

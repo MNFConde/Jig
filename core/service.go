@@ -91,6 +91,15 @@ func buildSnapshot(ctx context.Context, input []byte) (Publication, []byte, erro
 }
 
 func (s *Service) Create(ctx context.Context, workDir string) (session.Session, error) {
+	return s.create(ctx, workDir, false)
+}
+
+// CreateDemo binds the deterministic mock snapshot when the default workflow is active.
+func (s *Service) CreateDemo(ctx context.Context, workDir string) (session.Session, error) {
+	return s.create(ctx, workDir, true)
+}
+
+func (s *Service) create(ctx context.Context, workDir string, demo bool) (session.Session, error) {
 	path, err := filepath.Abs(workDir)
 	if err != nil {
 		return session.Session{}, fmt.Errorf("%w: work directory: %w", session.ErrInvalid, err)
@@ -109,6 +118,21 @@ func (s *Service) Create(ctx context.Context, workDir string) (session.Session, 
 	base, snapshot, bound, boundSnapshot, err := s.defaultSnapshots(ctx)
 	if err != nil {
 		return session.Session{}, err
+	}
+	if demo {
+		var definition workflow.Definition
+		if err := json.Unmarshal(DefaultWorkflow(), &definition); err != nil {
+			return session.Session{}, err
+		}
+		definition.Simulation = "mock-v1"
+		raw, err := json.Marshal(definition)
+		if err != nil {
+			return session.Session{}, err
+		}
+		bound, boundSnapshot, err = buildSnapshot(ctx, raw)
+		if err != nil {
+			return session.Session{}, err
+		}
 	}
 	return s.store.CreateWithDefault(ctx, path, base.Version, snapshot, bound.Version, boundSnapshot)
 }
