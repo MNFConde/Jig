@@ -178,9 +178,9 @@ def first_start_acceptance(binary, root, model_url):
         terminal.send("\x1bOP")
         terminal.drain("│ 帮助", 10, "help remains open during task execution")
         session_id = latest_session(db)[0]
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and state(binary, db, session_id)["status"] != "paused":
-            time.sleep(0.2)
+        # Keep reading the PTY while the modal is open: a full terminal output
+        # buffer can otherwise block rendering and delay the completion message.
+        terminal.drain(f"会话 {session_id}  ·  paused", 60, "task pauses while help is open")
         if state(binary, db, session_id)["status"] != "paused":
             raise RuntimeError("task did not finish while help was open")
         terminal.send("\x1b")
