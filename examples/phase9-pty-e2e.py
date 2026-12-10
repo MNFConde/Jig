@@ -287,7 +287,8 @@ def mock_demo_acceptance(binary, root):
     try:
         terminal.drain("d 离线演示", 15, "demo selection")
         terminal.send("d")
-        terminal.drain("模拟演示 · 固定 Mock API", 15, "simulated source label")
+        terminal.drain("首页 · 模拟演示", 15, "simulated source label")
+        terminal.drain("[模拟] 演示使用固定响应", 15, "simulated response explanation")
         demo_id, _, version = latest_session(db)
         terminal.resize(10, 50)
         terminal.send("中文 /s")
