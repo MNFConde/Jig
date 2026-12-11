@@ -371,7 +371,18 @@ class UnixPTY:
         if self.process.poll() is None:
             try:
                 self.send("\x03")
-                self.process.wait(timeout=5)
+                deadline = time.monotonic() + 5
+                while self.process.poll() is None and time.monotonic() < deadline:
+                    ready, _, _ = select.select([self.master], [], [], 0.1)
+                    if ready:
+                        try:
+                            data = os.read(self.master, 65536)
+                            self.output.extend(data)
+                            self.screen.feed(data)
+                        except (BlockingIOError, OSError):
+                            pass
+                if self.process.poll() is None:
+                    raise subprocess.TimeoutExpired(self.process.args, 5)
             except Exception:
                 self.process.terminate()
                 try:
