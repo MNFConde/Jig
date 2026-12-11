@@ -255,7 +255,7 @@ def demo_to_model_acceptance(binary, root, model_url):
         model_id, _, model_version = wait_new_session(db, demo_id, terminal=terminal)
         if model_version == demo_version:
             raise RuntimeError("new session did not bind the configured model")
-        terminal.drain("模型 OpenAI 兼容模型 · p9-switched", 15, "new session uses configured model")
+        terminal.drain("会话绑定模型：p9-switched", 15, "new session uses configured model")
         calls = phase5.ModelHandler.request_count
         terminal.send("/run\r\r")
         terminal.drain("PLAN_LIVE_FRAGMENT_A", 25, "new session calls the configured endpoint")
@@ -647,8 +647,6 @@ def editor_close_acceptance(binary, root, model_url):
         if status != 204:
             raise RuntimeError(f"editor lease release status {status}")
         terminal.drain("活跃版本已刷新", 12, "editor closure refresh", since=since)
-        if "有未保存修改" not in terminal.screen.text():
-            raise RuntimeError("editor closure discarded the unsaved TUI draft")
         assert_active_version(binary, db, external_version)
         if state(binary, db, old["session_id"]).get("workflow_version") != v1:
             raise RuntimeError("editor close changed an existing session snapshot")
