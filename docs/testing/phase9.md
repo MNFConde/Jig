@@ -119,6 +119,8 @@ macOS 阶段 9 PTY 复核发现，测试在帮助窗口打开时只轮询数据�
 
 提交 `04b99b4` 的[核心回归](https://github.com/MNFConde/Jig/actions/runs/48681065292)和[跨系统验收](https://github.com/MNFConde/Jig/actions/runs/48681065519)通过；[原生候选包验收](https://github.com/MNFConde/Jig/actions/runs/48681065342)的 Linux、Windows 通过，macOS 缺少 TUI 正常退出日志。Unix PTY 关闭时现持续读取输出，避免缓冲区阻塞退出；新增大量退出输出的回归测试及 Linux 长路径阶段 9 PTY 均通过，macOS 待复验。
 
+提交 `5bead8f` 的[核心回归](https://github.com/MNFConde/Jig/actions/runs/48682186461)及[跨系统验收](https://github.com/MNFConde/Jig/actions/runs/48682186055)通过；[原生候选包验收](https://github.com/MNFConde/Jig/actions/runs/48682186226)中 Linux、Windows 通过，macOS 会话已暂停，但事件同步覆盖了测试等待的短暂操作提示。阶段 9 PTY 现检查会话的持久暂停状态，Linux 长路径回归通过；macOS 和退出日志场景待新 CI 复验。
+
 2026-12-06 完成 9.10 自动化验收及 9.11 文档和本地检查部分。新增 [phase9-pty-e2e.py](../../examples/phase9-pty-e2e.py)，将同一 PTY/ConPTY 驱动接入原生发布验收矩阵。Linux 本机完整运行通过，覆盖首次启动复用模型环境、中文任务、暂停后重启恢复、会话列表/查找/历史；本地与远程工作流草稿载入和编辑、校验失败保留、发布、旧会话版本固定及新会话采用新版本；远程连接断线后从最后持久游标续接；编辑器 lease 释放后的活跃版本刷新及 TUI 未保存草稿保留。模型请求由本地模拟 OpenAI-compatible 服务处理；这组自动验收不代表真实模型服务体验。
 
 代理另在 Linux 真实 TTY 手动发送按键，终端尺寸为 50 列 × 10 行：检查首页/分区导航、无草稿提示、无效字段诊断、草稿校验通过、设置刷新、显式丢弃草稿和退出。TTY 使用了不可达的本地模型 URL，期间没有发起模型请求。这是代理驱动的终端检查，不是人类实际使用者的人工抽查；因此 9.10 与 9.11 继续未勾，必须完成真实终端人类复核后再勾选。该项不依赖真实模型服务。阶段 8 遗留的真实模型与三平台人工体验补验仍依[执行清单](../../todo.todo)留在阶段 9 后。网页 lease 自动用例通过 HTTP 创建、发布和释放 lease 覆盖关闭生命周期，没有把它描述成真实浏览器人工复核。

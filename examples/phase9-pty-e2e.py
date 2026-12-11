@@ -184,7 +184,7 @@ def first_start_acceptance(binary, root, model_url):
         if state(binary, db, session_id)["status"] != "paused":
             raise RuntimeError("task did not finish while help was open")
         terminal.send("\x1b")
-        terminal.drain("推进完成：paused", 60, "first-start task pause", since=start)
+        terminal.drain(f"会话 {session_id}  ·  paused", 60, "first-start task pause", since=start)
         session_id, status, _ = latest_session(db)
         if status != "paused":
             raise RuntimeError(f"first-start session status is {status}, expected paused")
@@ -259,7 +259,7 @@ def demo_to_model_acceptance(binary, root, model_url):
         calls = phase5.ModelHandler.request_count
         terminal.send("/run\r\r")
         terminal.drain("PLAN_LIVE_FRAGMENT_A", 25, "new session calls the configured endpoint")
-        terminal.drain("推进完成：paused", 45, "new task pauses")
+        terminal.drain(f"会话 {model_id}  ·  paused", 45, "new task pauses")
         if phase5.ModelHandler.request_count <= calls:
             raise RuntimeError("new session did not request the configured model")
 
@@ -267,7 +267,7 @@ def demo_to_model_acceptance(binary, root, model_url):
         terminal.drain(f"会话 {demo_id}  ·  ready", 15, "restore old demo")
         calls = phase5.ModelHandler.request_count
         terminal.send("/run\r\r")
-        terminal.drain("推进完成：paused", 30, "demo first step pause")
+        terminal.drain(f"会话 {demo_id}  ·  paused", 30, "demo first step pause")
         terminal.send("/continue\r\r")
         terminal.drain(f"会话 {demo_id}  ·  completed", 30, "original demo runs after switch")
         if state(binary, db, demo_id).get("workflow_version") != demo_version or phase5.ModelHandler.request_count != calls:
@@ -313,7 +313,7 @@ def mock_demo_acceptance(binary, root):
         terminal.send("/task 模拟失败\r")
         terminal.drain("正在生成演示结果", 15, "simulated streaming output")
         terminal.drain("模拟] 工具调用", 15, "simulated tool call")
-        terminal.drain("推进完成：paused", 15, "first demo step pauses")
+        terminal.drain(f"会话 {demo_id}  ·  paused", 15, "first demo step pauses")
         terminal.send("/continue\r\r")
         terminal.drain("demo_failure", 15, "explicitly requested simulated failure")
         terminal.drain("可恢复操作：retry", 15, "simulated failure recovery")
