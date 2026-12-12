@@ -5,16 +5,19 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sync"
+
+	"jig/workflow"
 )
 
-// OutputFrame is a transient text fragment emitted while a model operation runs.
+// OutputFrame carries a transient text fragment or the end of its operation.
 // It is deliberately separate from the durable session event sequence.
 type OutputFrame struct {
-	Kind        string `json:"kind"`
-	OperationID string `json:"operation_id"`
-	NodeID      string `json:"node_id"`
-	Step        int    `json:"step"`
-	Text        string `json:"text"`
+	Kind         string `json:"kind"`
+	OperationID  string `json:"operation_id"`
+	BaseRevision *int64 `json:"base_revision,omitempty"`
+	NodeID       string `json:"node_id"`
+	Step         int    `json:"step"`
+	Text         string `json:"text"`
 }
 
 type outputHub struct {
@@ -158,4 +161,32 @@ func newOperationID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(value), nil
+}
+
+// operation serializes the last fragment with completion. An agent may still
+// hold the callback when its context is canceled.
+func (h *outputHub) operation(id, operationID string, revision int64) (func(workflow.OutputDelta), func()) {
+	var mu sync.Mutex
+	var emitted, closed bool
+	emit := func(delta workflow.OutputDelta) {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return
+		}
+		emitted = true
+		h.publish(id, OutputFrame{
+			Kind: "output_delta", OperationID: operationID, BaseRevision: new(revision),
+			NodeID: delta.NodeID, Step: delta.Step, Text: delta.Text,
+		})
+	}
+	finish := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if emitted && !closed {
+			h.publish(id, OutputFrame{Kind: "output_end", OperationID: operationID, BaseRevision: new(revision)})
+		}
+		closed = true
+	}
+	return emit, finish
 }

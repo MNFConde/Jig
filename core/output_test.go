@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,5 +200,90 @@ func TestSlowObserverDisconnectDoesNotInterruptAdvance(t *testing.T) {
 		case <-deadline:
 			t.Fatal("overflowed observer channel did not close")
 		}
+	}
+}
+
+func TestOutputEndsAfterCommitFailureOrClarification(t *testing.T) {
+	for _, mode := range []string{"commit-failure", "clarification"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			db := filepath.Join(t.TempDir(), "state.db")
+			agent := func(ctx context.Context, input workflow.AgentInput) (string, error) {
+				if input.NodeID == "plan" {
+					input.EmitOutput("transient-only")
+					if mode == "clarification" {
+						return `{"jig_clarification":"which?"}`, nil
+					}
+				}
+				return workflow.FixedAgent(ctx, input)
+			}
+			svc, err := OpenWithAgent(ctx, db, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			raw, err := os.ReadFile("../examples/quickstart.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = svc.PublishWorkflow(ctx, raw); err != nil {
+				t.Fatal(err)
+			}
+			state, err := svc.Create(ctx, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, cursor, err := svc.ReadEventBatch(ctx, state.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "commit-failure" {
+				conn, err := sql.Open("sqlite", db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_commit BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'reject test commit'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			frames, stop := svc.SubscribeOutput(ctx, state.ID)
+			defer stop()
+			_, advanceErr := svc.Advance(ctx, state.ID, state.Revision)
+			next := func() OutputFrame {
+				t.Helper()
+				select {
+				case frame := <-frames:
+					return frame
+				case <-time.After(3 * time.Second):
+					t.Fatal("output not delivered")
+					return OutputFrame{}
+				}
+			}
+			first, end := next(), next()
+			if first.Kind != "output_delta" || first.Text != "transient-only" || first.OperationID == "" || end.Kind != "output_end" || end.OperationID != first.OperationID || end.BaseRevision == nil || *end.BaseRevision != state.Revision || first.BaseRevision == nil || *first.BaseRevision != state.Revision {
+				t.Fatalf("first=%+v end=%+v", first, end)
+			}
+			stop()
+			if err = svc.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			current, events, after, err := reopened.ReadEventBatch(ctx, state.ID, cursor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "commit-failure" {
+				if advanceErr == nil || !strings.Contains(advanceErr.Error(), "reject test commit") || len(events) != 0 || after != cursor || current.Revision != state.Revision {
+					t.Fatalf("commit err=%v events=%+v cursor=%d state=%+v", advanceErr, events, after, current)
+				}
+			} else if advanceErr != nil || len(events) != 1 || events[0].Type != "clarification_requested" || strings.Contains(string(events[0].Data), "transient-only") || after != cursor+1 || current.Clarification == nil {
+				t.Fatalf("clarification err=%v events=%+v cursor=%d state=%+v", advanceErr, events, after, current)
+			}
+		})
 	}
 }

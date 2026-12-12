@@ -81,9 +81,9 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	}
 	var observe func(workflow.OutputDelta)
 	if s.hasOutputSubscribers(id) {
-		observe = func(delta workflow.OutputDelta) {
-			s.outputs.publish(id, OutputFrame{Kind: "output_delta", OperationID: delta.OperationID, NodeID: delta.NodeID, Step: delta.Step, Text: delta.Text})
-		}
+		var finish func()
+		observe, finish = s.outputs.operation(id, operationID, state.Revision)
+		defer finish()
 	}
 	result, runErr := graph.RunWithPlanContextObserved(ctx, attempt.Checkpoint, attempt.Messages, attempt.MessageSources, contextOverride, agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {

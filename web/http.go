@@ -583,7 +583,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	state, initial, next, err := a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
+	state, events, next, err := a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
 	if err != nil {
 		a.fail(w, state, err)
 		return
@@ -603,15 +603,6 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	defer heartbeat.Stop()
 	for {
-		events := initial
-		initial = nil
-		if events == nil {
-			state, events, next, err = a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
-			if err != nil {
-				return
-			}
-		}
-		_ = state
 		for _, event := range events {
 			payload, e := json.Marshal(event)
 			if e != nil {
@@ -626,6 +617,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		if next > after {
 			after = next
 		}
+		events = nil
 		select {
 		case <-r.Context().Done():
 			return
@@ -641,12 +633,20 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+			if frame.Kind != "output_end" {
+				continue
+			}
 		case <-ticker.C:
 		case <-heartbeat.C:
 			if _, e := io.WriteString(w, ": heartbeat\n\n"); e != nil {
 				return
 			}
 			flusher.Flush()
+			continue
+		}
+		_, events, next, err = a.service.ReadEventBatch(r.Context(), r.PathValue("id"), after)
+		if err != nil {
+			return
 		}
 	}
 }
