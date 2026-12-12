@@ -478,7 +478,13 @@ def remote_acceptance(binary, root, model_url):
 
     api_port, proxy_port = phase5.free_port(), phase5.free_port()
     server = phase5.start_http_server(str(binary), str(db), api_port)
-    Proxy = type("Phase9Proxy", (phase5.DropProxyHandler,), {})
+    class Proxy(phase5.DropProxyHandler):
+        writes = []
+
+        def do_POST(self):
+            self.writes.append(self.path)
+            super().do_POST()
+
     Proxy.target_port = api_port
     Proxy.drop_next_transient = True
     Proxy.stream_after_values = []
@@ -535,6 +541,7 @@ def remote_acceptance(binary, root, model_url):
 
         assert_dialogue_waits(terminal, binary, db, new_id)
         request_start = phase5.ModelHandler.request_count
+        write_start = len(Proxy.writes)
         stream_path = f"/api/v1/sessions/{new_id}/events/stream"
         deadline = time.monotonic() + 8
         while not any(path.startswith(stream_path) for path in Proxy.stream_path_values) and time.monotonic() < deadline:
@@ -555,6 +562,9 @@ def remote_acceptance(binary, root, model_url):
         terminal.drain(f"会话 {new_id}  ·  completed", 50, "remote resume after reconnect")
         expected_calls = 5
         actual_calls = phase5.ModelHandler.request_count - request_start
+        expected_writes = [f"/api/v1/sessions/{new_id}/{action}" for action in ("input", "step", "step")]
+        if Proxy.writes[write_start:] != expected_writes:
+            raise RuntimeError(f"unexpected writes during remote recovery: {Proxy.writes[write_start:]}")
         if actual_calls != expected_calls:
             raise RuntimeError(f"remote stream recovery changed model call count: {actual_calls}, expected {expected_calls}")
         if "远程断线恢复中文任务" not in json.dumps(events(binary, db, new_id), ensure_ascii=False):
