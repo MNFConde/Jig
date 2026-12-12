@@ -144,3 +144,21 @@ func waitEditor(ctx context.Context, handle EditorHandle, generation uint64) tea
 		}
 	}
 }
+
+type editorStartMsg struct {
+	generation uint64
+	handle     EditorHandle
+	err        error
+	browserErr error
+}
+
+type editorDoneMsg struct {
+	generation uint64
+	err        error
+}
+
+type editorURLMsg struct {
+	generation uint64
+	url        string
+	err        error
+}

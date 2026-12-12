@@ -90,11 +90,9 @@ func (m *model) finishWrite(msg actionMsg) tea.Cmd {
 			m.status = msg.name + "结果未知，正在核对持久状态；可用 /status 重查"
 		}
 		m.log = append(m.log, errorStyle.Render(m.status))
-		if m.partial.Len() > 0 {
-			m.log = append(m.log, mutedStyle.Render("[未提交输出] ")+m.partial.String())
+		if m.partialBase == nil {
+			m.clearOutput(true)
 		}
-		m.partial.Reset()
-		m.partialOp = ""
 	} else {
 		if !m.requireRefresh && msg.inputKind == "task" && msg.inputRun && msg.state.ID == m.state.ID &&
 			msg.state.Revision == m.state.Revision && m.state.Status == "ready" && m.state.Clarification == nil {
@@ -108,10 +106,11 @@ func (m *model) finishWrite(msg actionMsg) tea.Cmd {
 		if m.state.Clarification != nil {
 			m.status = "等待澄清，请回复后再推进"
 		}
-		m.partial.Reset()
-		m.partialOp = ""
-		m.activeNode, m.activeStep = "", 0
+		if m.partialBase == nil {
+			m.clearOutput(false)
+		}
 	}
+	m.syncViewport()
 	return m.refresh()
 }
 
@@ -124,6 +123,10 @@ func (m *model) acceptState(state session.Session) {
 		m.diagnosisRequest++
 	}
 	m.state = state
+	if m.partialBase != nil && *m.partialBase < state.Revision {
+		m.clearOutput(state.Status == "failed" || state.Status == "pending_confirmation")
+		m.status = fmt.Sprintf("会话状态：%s（revision %d）", state.Status, state.Revision)
+	}
 }
 
 func (m *model) afterRefresh() tea.Cmd {

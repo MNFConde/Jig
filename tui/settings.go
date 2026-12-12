@@ -308,3 +308,95 @@ func parseSettingsCommand(text string, current RuntimeSettings) (string, *workfl
 	}
 	return "", nil, fmt.Errorf("用法：/settings [refresh|model|model off|model JSON_OBJECT]")
 }
+
+type runtimeSettingsMsg struct {
+	generation uint64
+	settings   RuntimeSettings
+	err        error
+	updated    bool
+}
+
+func (m *model) handleRuntimeSettings(msg runtimeSettingsMsg) tea.Cmd {
+	if msg.generation != m.runtimeSettingsGeneration {
+		return nil
+	}
+	m.runtimeSettingsLoading = false
+	m.runtimeSettingsBusy = false
+	if msg.err != nil {
+		m.runtimeSettingsError = msg.err.Error()
+		if form := m.runtimeModelSetup; form != nil && form.done {
+			form.done = false
+			form.diagnostic = msg.err.Error()
+			form.showField(1)
+			return form.Init()
+		}
+		m.status = "运行配置读取/调整失败；可用 /settings refresh 重试"
+		if m.runtimeModelPendingInput != "" {
+			m.runtimeModelPendingInput = ""
+			m.status = "读取当前配置失败；未修改模型设置。请 /settings refresh 成功后重新提交"
+		}
+		m.syncViewport()
+		return nil
+	}
+	m.runtimeSettings = cloneRuntimeSettings(msg.settings)
+	m.runtimeSettingsLoaded = true
+	m.runtimeSettingsError = ""
+	if msg.updated {
+		m.status = "本地默认工作流模型设置已更新；仅影响后续新会话"
+		if runtimeValue(msg.settings.Values, "model").Value != "" {
+			m.preferOfflineDemo = false
+			m.requireModelChoice = false
+			m.status = "模型设置已保存，请用 /new 创建使用新模型的会话"
+		}
+		if m.runtimeModelSetup != nil {
+			m.runtimeModelSetup = nil
+			m.closeModal()
+			return m.input.Focus()
+		}
+	} else {
+		m.status = "运行配置已刷新"
+	}
+	if m.runtimeModelPendingInput != "" {
+		pending := m.runtimeModelPendingInput
+		m.runtimeModelPendingInput = ""
+		action, model, err := parseSettingsCommand(pending, m.runtimeSettings)
+		if err != nil {
+			m.status = err.Error()
+			m.syncViewport()
+			return nil
+		}
+		if action == "configure" {
+			return m.openRuntimeModelSetup()
+		}
+		return m.updateRuntimeModel(model)
+	}
+	m.syncViewport()
+	return nil
+}
+
+func (m *model) submitSettings(text string) tea.Cmd {
+	m.setPage(pageSettings)
+	action, selectedModel, err := parseSettingsCommand(text, m.runtimeSettings)
+	if err != nil {
+		m.status = err.Error()
+		m.syncViewport()
+		return nil
+	}
+	if action == "refresh" {
+		return m.refreshRuntimeSettings()
+	}
+	if action == "configure" {
+		return m.openRuntimeModelSetup()
+	}
+	if selectedModel != nil && !m.runtimeSettingsLoaded {
+		m.runtimeModelPendingInput = text
+		cmd := m.refreshRuntimeSettings()
+		if !m.runtimeSettingsLoading {
+			m.runtimeModelPendingInput = ""
+			return nil
+		}
+		m.status = "正在读取当前配置，读取成功后应用模型设置"
+		return cmd
+	}
+	return m.updateRuntimeModel(selectedModel)
+}
