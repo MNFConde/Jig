@@ -121,6 +121,14 @@ def wait_new_session(db, previous_id, timeout=15, terminal=None):
     raise RuntimeError(f"a new session was not persisted within {timeout} seconds{details}")
 
 
+def open_sessions(terminal, description):
+    # Only submit once the command is in the input, not just in help or hints.
+    terminal.send("/sessions")
+    terminal.drain("> /sessions", 10, f"{description} command entered")
+    terminal.send("\r\r")
+    terminal.drain("本页", 10, description)
+
+
 def refresh_history(terminal, expected, description):
     since = len(terminal.output)
     terminal.send("/history\r\r")
@@ -173,7 +181,6 @@ def first_start_acceptance(binary, root, model_url):
         terminal.send("\x1b")
         terminal.drain("交互 TUI · 首页", 8, "return after first-start model check")
         assert_dialogue_waits(terminal, binary, db, latest_session(db)[0])
-        start = len(terminal.output)
         terminal.send("阶段九首次启动中文任务\r")
         terminal.send("\x1bOP")
         terminal.drain("│ 帮助", 10, "help remains open during task execution")
@@ -184,12 +191,15 @@ def first_start_acceptance(binary, root, model_url):
         if state(binary, db, session_id)["status"] != "paused":
             raise RuntimeError("task did not finish while help was open")
         terminal.send("\x1b")
-        terminal.drain(f"会话 {session_id}  ·  paused", 60, "first-start task pause", since=start)
+        # The paused header is visible under help. Wait for the plan text
+        # covered by the dialog to reappear before sending any more keys.
+        terminal.drain("PLAN_LIVE_FRAGMENT_B", 10, "plan visible after closing help")
+        if "│ 帮助" in terminal.screen.text():
+            raise RuntimeError("help was still open after Escape")
         session_id, status, _ = latest_session(db)
         if status != "paused":
             raise RuntimeError(f"first-start session status is {status}, expected paused")
-        terminal.send("/sessions\r\r")
-        terminal.drain("本页", 10, "first-start session discovery")
+        open_sessions(terminal, "first-start session discovery")
         terminal.send("/find stage9-first-start-work\r")
         terminal.drain("已定位会话", 10, "first-start session search")
         terminal.send("\r")
@@ -423,8 +433,7 @@ def local_acceptance(binary, root, model_url):
         if not v2 or v2 == v1:
             raise RuntimeError(f"published workflow did not create a new active version: v1={v1}, v2={v2}")
 
-        terminal.send("/sessions\r\r")
-        terminal.drain("本页", 10, "local session list")
+        open_sessions(terminal, "local session list")
         terminal.send("/find stage9-list-target\r")
         terminal.drain("已定位会话", 10, "cross-page session search")
         terminal.send("\r")
@@ -503,8 +512,7 @@ def remote_acceptance(binary, root, model_url):
     )
     try:
         terminal.drain(f"会话 {old['session_id']}  ·  ready", 18, "remote session start")
-        terminal.send("/sessions\r\r")
-        terminal.drain("本页", 10, "remote session list path scope")
+        open_sessions(terminal, "remote session list path scope")
         terminal.send("/find stage9-remote-list-target\r")
         terminal.drain("已定位会话", 12, "remote session search")
         terminal.send("\r")
