@@ -64,6 +64,7 @@ func (m *model) rebuildLog() {
 		lines = append(lines, activeStyle.Render("Agent · 生成中"), mutedStyle.Render("[临时] ")+m.partial.String()+"▌")
 	}
 	lines = append(lines, m.log...)
+	lines = m.appendDiagnosis(lines)
 	m.viewport.SetContent(strings.Join(lines, "\n"))
 	m.viewport.GotoBottom()
 }
@@ -140,4 +141,24 @@ func renderEvent(event session.Event) string {
 	default:
 		return fmt.Sprintf("[%d] %s · %s", event.Seq, event.Type, event.NodeID)
 	}
+}
+
+func (m *model) appendDiagnosis(lines []string) []string {
+	for _, action := range m.diagnosis.Actions {
+		lines = append(lines, fmt.Sprintf("动作 %s · 结果已知：%t", action.Key, action.HasResult))
+	}
+	for _, option := range m.diagnosis.Recovery {
+		switch option {
+		case "retry":
+			lines = append(lines, "可用：/retry [动作键]，先核查失败原因和动作结果")
+		case "confirm":
+			lines = append(lines, "可用：/confirm 动作键 JSON，确认实际结果")
+		}
+	}
+	for _, event := range m.diagnosis.Events {
+		if event.Seq == 0 || event.Seq > m.cursor {
+			lines = append(lines, renderEvent(event))
+		}
+	}
+	return lines
 }

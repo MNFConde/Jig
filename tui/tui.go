@@ -90,7 +90,7 @@ type model struct {
 	sessionPages              []string
 	sessionIndex              int
 	sessionBusy               bool
-	recovery                  []string
+	diagnosis                 session.Failure
 	runtimeSettings           RuntimeSettings
 	runtimeSettingsLoaded     bool
 	runtimeSettingsLoading    bool

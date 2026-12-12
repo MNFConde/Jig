@@ -559,7 +559,7 @@ func TestFailureQueryAndRecoveryCommandsUseDurableRevision(t *testing.T) {
 		Recovery: []string{"confirm", "retry"},
 	}}
 	m := model{
-		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
+		width: 120, height: 36, ctx: context.Background(), backend: backend, input: textinputModelForTest(),
 		state:      session.Session{ID: "session-recovery", Revision: 7, Status: "pending_confirmation"},
 		generation: 3,
 	}
@@ -569,10 +569,10 @@ func TestFailureQueryAndRecoveryCommandsUseDurableRevision(t *testing.T) {
 	}
 	updated, _ := m.Update(query())
 	m = *updated.(*model)
-	if backend.failureID != "session-recovery" || !hasRecovery(m.recovery, "confirm") || !hasRecovery(m.recovery, "retry") || !strings.Contains(m.status, "revision 7") || !strings.Contains(strings.Join(m.log, "\n"), "action_pending_confirmation") {
-		t.Fatalf("failure details were not reflected: status=%q recovery=%v log=%v", m.status, m.recovery, m.log)
+	if backend.failureID != "session-recovery" || !hasRecovery(m.diagnosis.Recovery, "confirm") || !hasRecovery(m.diagnosis.Recovery, "retry") || !strings.Contains(m.status, "revision 7") || !strings.Contains(m.View(), "action_pending_confirmation") {
+		t.Fatalf("failure details were not reflected: status=%q recovery=%v log=%v", m.status, m.diagnosis.Recovery, m.log)
 	}
-	if hasRecovery(m.recovery, "unknown") {
+	if hasRecovery(m.diagnosis.Recovery, "unknown") {
 		t.Fatal("unknown recovery action was reported as available")
 	}
 
@@ -593,7 +593,7 @@ func TestFailureQueryAndRecoveryCommandsUseDurableRevision(t *testing.T) {
 		t.Fatalf("confirmation completion state=%+v", m.state)
 	}
 
-	if len(m.recovery) != 0 || m.submit("/retry") != nil {
+	if len(m.diagnosis.Recovery) != 0 || m.submit("/retry") != nil {
 		t.Fatal("confirmation left obsolete recovery options available")
 	}
 	backend.readState = session.Session{ID: "session-recovery", Revision: 9, Status: "failed"}
@@ -739,7 +739,7 @@ func TestRemoteSessionSummaryLabelsServerPathAndUnknownTime(t *testing.T) {
 }
 
 func TestSessionDetailsExposeAvailableRecoveryAndDurableEventSequence(t *testing.T) {
-	m := model{page: pageSessions, state: session.Session{ID: "s", Status: "pending_confirmation"}, recovery: []string{"confirm", "retry"}, input: textinputModelForTest()}
+	m := model{page: pageSessions, state: session.Session{ID: "s", Status: "pending_confirmation"}, diagnosis: session.Failure{Recovery: []string{"confirm", "retry"}}, input: textinputModelForTest()}
 	if !strings.Contains(strings.Join(m.pageContent(), "\n"), "/confirm") || !strings.Contains(strings.Join(m.pageContent(), "\n"), "/retry") {
 		t.Fatalf("pending confirmation page lacks recovery options: %v", m.pageContent())
 	}
@@ -1016,14 +1016,14 @@ func TestPausedEmptyEnterContinues(t *testing.T) {
 
 func TestFailureRefreshShowsDiagnosisAndRecovery(t *testing.T) {
 	b := &testBackend{}
-	m := model{ctx: context.Background(), backend: b, state: session.Session{ID: "s", Status: "failed"}, input: textinputModelForTest()}
+	m := model{width: 120, height: 36, ctx: context.Background(), backend: b, state: session.Session{ID: "s", Status: "failed"}, input: textinputModelForTest()}
 	_, cmd := m.Update(refreshMsg{sessionID: "s", state: m.state})
 	if cmd == nil {
 		t.Fatal("missing failure query")
 	}
 	b.failureResult = session.Failure{Session: m.state, Status: "failed", Recovery: []string{"retry"}, Events: []session.Event{{Type: "failure_diagnostic", Data: []byte(`{"code":"model_timeout"}`)}}}
 	m.Update(cmd())
-	if !strings.Contains(m.status, "retry") || !strings.Contains(strings.Join(m.log, "\n"), "model_timeout") || !strings.Contains(strings.Join(m.log, "\n"), "/retry") {
+	if !strings.Contains(m.status, "retry") || !strings.Contains(m.View(), "model_timeout") || !strings.Contains(m.View(), "/retry") {
 		t.Fatalf("status=%s log=%v", m.status, m.log)
 	}
 }

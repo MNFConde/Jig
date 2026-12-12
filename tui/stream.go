@@ -52,10 +52,6 @@ func (m *model) handleStream(msg streamMsg) tea.Cmd {
 	if item.Error != nil {
 		if !m.streamLost {
 			m.logOperation("event_stream", item.Error)
-			line := mutedStyle.Render("[流中断] 临时输出已丢弃，正在续接持久事件")
-			if len(m.log) == 0 || m.log[len(m.log)-1] != line {
-				m.log = append(m.log, line)
-			}
 		}
 		m.streamLost = true
 		m.clearOutput(false)
@@ -72,6 +68,7 @@ func (m *model) handleStream(msg streamMsg) tea.Cmd {
 	}
 	if item.State != nil && item.State.Revision >= m.state.Revision {
 		m.acceptState(*item.State)
+		m.syncViewport()
 	}
 	return nextStream(m.stream, m.state.ID, m.generation)
 }

@@ -88,7 +88,7 @@ func TestOutputStreamRepeatedLossAndLegacyFrames(t *testing.T) {
 	for range 5 {
 		m.Update(streamMsg{sessionID: "s", item: StreamItem{Error: context.Canceled}})
 	}
-	if !m.streamLost || len(m.log) != 1 || strings.Contains(m.View(), "draft") || strings.Contains(m.View(), "生成中") {
+	if !m.streamLost || strings.Count(m.View(), "[流中断]") != 1 || strings.Contains(m.View(), "draft") || strings.Contains(m.View(), "生成中") {
 		t.Fatalf("status=%q log=%v", m.status, m.log)
 	}
 }

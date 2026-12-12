@@ -21,7 +21,7 @@ func (m *model) allowWrite(operation string) bool {
 	case m.state.Status == "completed":
 		m.status = "会话已完成，请新建会话"
 	case operation == "retry" || operation == "confirm":
-		if (m.state.Status == "failed" || m.state.Status == "pending_confirmation") && hasRecovery(m.recovery, operation) {
+		if (m.state.Status == "failed" || m.state.Status == "pending_confirmation") && hasRecovery(m.diagnosis.Recovery, operation) {
 			return true
 		}
 		m.status = "当前没有此恢复操作，请用 /failure 查看诊断"
@@ -76,15 +76,16 @@ func (m *model) finishWrite(msg actionMsg) tea.Cmd {
 	if msg.generation != m.generation {
 		// The reopened view may have loaded before this write committed.
 		m.requireRefresh = true
-		m.recovery = nil
+		m.diagnosis = session.Failure{}
 		m.status = "先前写请求已返回，正在核对持久状态"
+		m.syncViewport()
 		return m.refresh()
 	}
 	m.logOperation(msg.name, msg.err)
 	m.acceptState(msg.state)
 	if msg.err != nil {
 		m.requireRefresh = true
-		m.recovery = nil
+		m.diagnosis = session.Failure{}
 		m.status = msg.name + "失败：" + msg.err.Error() + "；正在核对持久状态"
 		if unknownWriteResult(msg.err) {
 			m.status = msg.name + "结果未知，正在核对持久状态；可用 /status 重查"
@@ -119,7 +120,10 @@ func (m *model) acceptState(state session.Session) {
 		return
 	}
 	if state.Revision != m.state.Revision || state.Status != m.state.Status {
-		m.recovery = nil
+		if m.diagnosis.Status != "" {
+			m.status = fmt.Sprintf("会话状态：%s（revision %d）", state.Status, state.Revision)
+		}
+		m.diagnosis = session.Failure{}
 		m.diagnosisRequest++
 	}
 	m.state = state
@@ -162,34 +166,20 @@ func (m *model) finishFailure(msg failureMsg) tea.Cmd {
 	if msg.generation != m.generation || msg.sessionID != m.state.ID || msg.revision != m.state.Revision || msg.request != m.diagnosisRequest {
 		return nil
 	}
+	defer m.syncViewport()
 	if msg.err != nil {
 		m.logOperation("失败查询", msg.err)
-		m.recovery = nil
+		m.diagnosis = session.Failure{}
 		m.status = "读取失败诊断出错，请用 /failure 重新查询"
 		return nil
 	}
 	if msg.failure.Revision != m.state.Revision || msg.failure.Status != m.state.Status || (msg.failure.Session.ID != "" && msg.failure.Session.ID != m.state.ID) {
 		m.status = "诊断与当前会话不一致，请用 /status 重新核对"
-		m.recovery = nil
+		m.diagnosis = session.Failure{}
 		m.requireRefresh = true
 		return nil
 	}
 	m.status = fmt.Sprintf("失败状态 %s（revision %d）；可恢复操作：%s", msg.failure.Status, msg.failure.Revision, strings.Join(msg.failure.Recovery, ", "))
-	m.recovery = append(m.recovery[:0], msg.failure.Recovery...)
-	for _, action := range msg.failure.Actions {
-		m.log = append(m.log, fmt.Sprintf("动作 %s · 结果已知：%t", action.Key, action.HasResult))
-	}
-	for _, option := range msg.failure.Recovery {
-		switch option {
-		case "retry":
-			m.log = append(m.log, "可用：/retry [动作键]，先核查失败原因和动作结果")
-		case "confirm":
-			m.log = append(m.log, "可用：/confirm 动作键 JSON，确认实际结果")
-		}
-	}
-	for _, event := range msg.failure.Events {
-		m.log = append(m.log, renderEvent(event))
-	}
-	m.syncViewport()
+	m.diagnosis = msg.failure
 	return nil
 }

@@ -167,14 +167,14 @@ func (m *model) pageContent() []string {
 			case m.state.Status == "paused":
 				lines = append(lines, "当前会话已暂停：按 Enter 或 /continue 推进一次。")
 			case m.state.Status == "failed":
-				if hasRecovery(m.recovery, "retry") {
+				if hasRecovery(m.diagnosis.Recovery, "retry") {
 					lines = append(lines, "当前会话失败：/failure 查看诊断；当前可用 /retry [动作键]。")
 				} else {
 					lines = append(lines, "当前会话失败：/failure 查看诊断；暂无可用的自动恢复操作。")
 				}
 			case m.state.Status == "pending_confirmation":
-				available := make([]string, 0, len(m.recovery))
-				for _, operation := range m.recovery {
+				available := make([]string, 0, len(m.diagnosis.Recovery))
+				for _, operation := range m.diagnosis.Recovery {
 					switch operation {
 					case "confirm":
 						available = append(available, "/confirm ACTION_KEY JSON")

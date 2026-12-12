@@ -60,6 +60,9 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 		if err != nil {
 			return loadedMsg{generation: generation, err: err}
 		}
+		if !create && state.ID != id {
+			return loadedMsg{generation: generation, err: fmt.Errorf("session status ID mismatch")}
+		}
 		definition, err := m.backend.Workflow(m.ctx, state.ID)
 		if err != nil {
 			return loadedMsg{generation: generation, state: state, err: err}
@@ -72,6 +75,9 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 				pageState, batch, next, pageErr := pager.ReadEventPage(m.ctx, state.ID, cursor, 100)
 				if pageErr != nil {
 					return loadedMsg{generation: generation, state: state, definition: definition, err: pageErr}
+				}
+				if pageState.ID != "" && pageState.ID != state.ID {
+					return loadedMsg{generation: generation, state: state, definition: definition, err: fmt.Errorf("event page session ID mismatch")}
 				}
 				current = pageState
 				events = append(events, batch...)
@@ -88,6 +94,14 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 			current, events, cursor, err = m.backend.ReadEventBatch(m.ctx, state.ID, 0)
 			if err != nil {
 				return loadedMsg{generation: generation, state: state, definition: definition, err: err}
+			}
+		}
+		if current.ID != "" && current.ID != state.ID {
+			return loadedMsg{generation: generation, state: state, definition: definition, err: fmt.Errorf("event batch session ID mismatch")}
+		}
+		for _, event := range events {
+			if event.SessionID != "" && event.SessionID != state.ID {
+				return loadedMsg{generation: generation, state: state, definition: definition, err: fmt.Errorf("event session ID mismatch")}
 			}
 		}
 		if current.ID != "" {
@@ -203,7 +217,7 @@ func (m *model) handleLoaded(msg loadedMsg) tea.Cmd {
 			m.events = nil
 			m.cursor = 0
 			m.log = nil
-			m.recovery = nil
+			m.diagnosis = session.Failure{}
 			m.clearOutput(false)
 		}
 		_, m.inFlight = m.pendingWrites[m.state.ID]
@@ -211,6 +225,7 @@ func (m *model) handleLoaded(msg loadedMsg) tea.Cmd {
 		m.writeFinishedDuringLoad = false
 		m.status = "读取失败：" + msg.err.Error() + "；可用 /status 重新核对"
 		m.log = append(m.log, errorStyle.Render(m.status))
+		m.syncViewport()
 		if m.state.ID != "" {
 			return m.watch()
 		}
@@ -220,7 +235,7 @@ func (m *model) handleLoaded(msg loadedMsg) tea.Cmd {
 	_, m.inFlight = m.pendingWrites[m.state.ID]
 	m.requireRefresh = m.writeFinishedDuringLoad
 	m.writeFinishedDuringLoad = false
-	m.recovery = nil
+	m.diagnosis = session.Failure{}
 	m.log = nil
 	m.clearOutput(false)
 	m.status = "会话已打开"

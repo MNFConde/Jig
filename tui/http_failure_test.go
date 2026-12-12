@@ -107,7 +107,7 @@ func TestHTTPFailureReconciliation(t *testing.T) {
 				m.state.Status = "completed"
 			}
 			_, read := m.Update(response)
-			if read == nil || !m.requireRefresh || m.cursor != 1 || len(m.recovery) > 0 {
+			if read == nil || !m.requireRefresh || m.cursor != 1 || len(m.diagnosis.Recovery) > 0 {
 				t.Fatalf("before refresh: %+v status=%s", m.state, m.status)
 			}
 			if mode == "late" {
@@ -143,8 +143,8 @@ func TestHTTPFailureReconciliation(t *testing.T) {
 				t.Fatalf("no diagnosis: %s", m.status)
 			}
 			m.Update(diagnose())
-			if m.state.Status != "failed" || m.state.Revision != paused.Revision+1 || m.cursor <= 1 || !hasRecovery(m.recovery, "retry") || m.requireRefresh {
-				t.Fatalf("state=%+v status=%s recovery=%v", m.state, m.status, m.recovery)
+			if m.state.Status != "failed" || m.state.Revision != paused.Revision+1 || m.cursor <= 1 || !hasRecovery(m.diagnosis.Recovery, "retry") || m.requireRefresh {
+				t.Fatalf("state=%+v status=%s recovery=%v", m.state, m.status, m.diagnosis.Recovery)
 			}
 			if mode != "local" && (writes.Load() != 1 || reads.Load() != 2) {
 				t.Fatalf("writes=%d reads=%d", writes.Load(), reads.Load())

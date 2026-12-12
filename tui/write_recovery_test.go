@@ -100,8 +100,8 @@ func TestRecoveryLateDiagnosisCannotUndoRetry(t *testing.T) {
 		m.Update(m.submit("/retry")())
 		before := m.status
 		m.Update(late)
-		if m.status != before || len(m.recovery) != 0 || m.state.Revision != 4 || m.state.Status != "paused" || m.submit("/retry") != nil {
-			t.Fatalf("stale diagnosis: %q options=%v state=%+v", m.status, m.recovery, m.state)
+		if m.status != before || len(m.diagnosis.Recovery) != 0 || m.state.Revision != 4 || m.state.Status != "paused" || m.submit("/retry") != nil {
+			t.Fatalf("stale diagnosis: %q options=%v state=%+v", m.status, m.diagnosis.Recovery, m.state)
 		}
 		m.stopRefresh()
 	}
@@ -173,7 +173,7 @@ func TestRecoveryMismatchRequiresFreshDiagnosis(t *testing.T) {
 	b := &testBackend{readState: state, failureResult: session.Failure{Session: state, Status: "failed", Revision: 3, Recovery: []string{"retry"}}}
 	m := model{ctx: t.Context(), backend: b, state: state}
 	m.Update(m.failure()())
-	if !strings.Contains(m.status, "/status") || len(m.recovery) > 0 {
+	if !strings.Contains(m.status, "/status") || len(m.diagnosis.Recovery) > 0 {
 		t.Fatalf("mismatched diagnosis: %s", m.status)
 	}
 	assertWritesBlocked(t, &m)
