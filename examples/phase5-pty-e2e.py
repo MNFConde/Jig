@@ -125,12 +125,37 @@ class ModelHandler(http.server.BaseHTTPRequestHandler):
 
 class DropProxyHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    target_port = 0
-    drop_lock = threading.Lock()
-    drop_next_transient = True
-    stream_after_values = []
-    stream_path_values = []
-    dropped = threading.Event()
+
+    @classmethod
+    def configure(cls, target_port):
+        cls.target_port = target_port
+        cls.stream_ready = threading.Condition()
+        cls.drop_next_transient = True
+        cls.stream_after_values = []
+        cls.stream_path_values = []
+        cls.fragment_visible = threading.Event()
+        cls.dropped = threading.Event()
+        cls.disconnect_visible = threading.Event()
+
+    @classmethod
+    def wait_for_stream(cls, path, count=1):
+        with cls.stream_ready:
+            if not cls.stream_ready.wait_for(lambda: cls.stream_path_values.count(path) >= count, timeout=8):
+                raise RuntimeError(f"expected {count} SSE connections for {path}, got {cls.stream_path_values}")
+
+    @classmethod
+    def verify_drop(cls, terminal):
+        # Bubble Tea batches renders. Do not let EOF erase the first delta
+        # before the PTY sees it, or let a fast reconnect hide the outage.
+        try:
+            terminal.drain("[临时] PLAN_LIVE_FRAGMENT_A", 25, "remote live model output")
+            cls.fragment_visible.set()
+            if not cls.dropped.wait(8):
+                raise RuntimeError("proxy did not cut the SSE connection after a transient frame")
+            terminal.drain("事件流断开", 12, "simulated SSE drop")
+        finally:
+            cls.fragment_visible.set()
+            cls.disconnect_visible.set()
 
     def log_message(self, *_args):
         pass
@@ -138,10 +163,8 @@ class DropProxyHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         is_stream = parsed.path.endswith("/events/stream")
-        if is_stream:
-            with self.drop_lock:
-                self.stream_after_values.append(urllib.parse.parse_qs(parsed.query).get("after", ["0"])[0])
-                self.stream_path_values.append(self.path)
+        if is_stream and self.dropped.is_set() and not self.disconnect_visible.wait(15):
+            raise RuntimeError("PTY did not acknowledge the stream interruption")
         conn = http.client.HTTPConnection("127.0.0.1", self.target_port, timeout=180)
         headers = {"Host": f"127.0.0.1:{self.target_port}", "Connection": "keep-alive"}
         try:
@@ -158,6 +181,11 @@ class DropProxyHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             self.end_headers()
+            if upstream.status == 200 and content_type.startswith("text/event-stream"):
+                with self.stream_ready:
+                    self.stream_after_values.append(urllib.parse.parse_qs(parsed.query).get("after", ["0"])[0])
+                    self.stream_path_values.append(parsed.path)
+                    self.stream_ready.notify_all()
             saw_transient = False
             while True:
                 line = upstream.readline()
@@ -168,12 +196,14 @@ class DropProxyHandler(http.server.BaseHTTPRequestHandler):
                 if line.startswith(b"event: transient"):
                     saw_transient = True
                 if saw_transient and line.strip() == b"":
-                    with self.drop_lock:
+                    with self.stream_ready:
                         should_drop = type(self).drop_next_transient
                         if should_drop:
                             type(self).drop_next_transient = False
-                            type(self).dropped.set()
                     if should_drop:
+                        if not self.fragment_visible.wait(30):
+                            raise RuntimeError("PTY did not acknowledge the first transient frame")
+                        self.dropped.set()
                         break
                     saw_transient = False
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -660,10 +690,7 @@ def remote_tui_acceptance(binary, db, workflow_path, model_url, root):
     api_port, proxy_port = free_port(), free_port()
     server = start_http_server(binary, db, api_port)
     Proxy = type("Proxy", (DropProxyHandler,), {})
-    Proxy.target_port = api_port
-    Proxy.drop_next_transient = True
-    Proxy.stream_after_values = []
-    Proxy.dropped = threading.Event()
+    Proxy.configure(api_port)
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", proxy_port), Proxy)
     proxy.daemon_threads = True
     proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
@@ -672,11 +699,9 @@ def remote_tui_acceptance(binary, db, workflow_path, model_url, root):
     try:
         terminal.drain(f"会话 {session['session_id']}  ·", 15, "remote session loaded")
         terminal.drain("流程（只读）", 5, "remote workflow snapshot")
+        Proxy.wait_for_stream(f"/api/v1/sessions/{session['session_id']}/events/stream")
         terminal.send("REMOTE_ACCEPTANCE_INPUT\r")
-        terminal.drain("PLAN_LIVE_FRAGMENT_A", 20, "remote live model output")
-        terminal.drain("事件流断开", 10, "simulated SSE drop")
-        if not Proxy.dropped.wait(5):
-            raise RuntimeError("proxy did not cut the SSE connection after a transient frame")
+        Proxy.verify_drop(terminal)
         terminal.drain(f"会话 {session['session_id']}  ·  paused", 45, "remote pause")
         try:
             terminal.drain("revision 2", 5, "remote paused revision")

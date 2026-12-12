@@ -485,11 +485,7 @@ def remote_acceptance(binary, root, model_url):
             self.writes.append(self.path)
             super().do_POST()
 
-    Proxy.target_port = api_port
-    Proxy.drop_next_transient = True
-    Proxy.stream_after_values = []
-    Proxy.stream_path_values = []
-    Proxy.dropped = threading.Event()
+    Proxy.configure(api_port)
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", proxy_port), Proxy)
     proxy.daemon_threads = True
     proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
@@ -543,20 +539,11 @@ def remote_acceptance(binary, root, model_url):
         request_start = phase5.ModelHandler.request_count
         write_start = len(Proxy.writes)
         stream_path = f"/api/v1/sessions/{new_id}/events/stream"
-        deadline = time.monotonic() + 8
-        while not any(path.startswith(stream_path) for path in Proxy.stream_path_values) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if not any(path.startswith(stream_path) for path in Proxy.stream_path_values):
-            raise RuntimeError(f"remote session did not establish its initial event stream: {Proxy.stream_path_values}")
+        Proxy.wait_for_stream(stream_path)
         terminal.send("远程断线恢复中文任务\r")
-        terminal.drain("PLAN_LIVE_FRAGMENT_A", 25, "remote streamed model output")
-        terminal.drain("事件流断开", 12, "remote transient stream disconnect")
-        if not Proxy.dropped.wait(8):
-            raise RuntimeError("remote editor proxy did not drop the stream")
+        Proxy.verify_drop(terminal)
         terminal.drain("paused", 50, "remote durable pause after reconnect")
-        session_streams = [path for path in Proxy.stream_path_values if path.startswith(stream_path)]
-        if len(session_streams) < 2:
-            raise RuntimeError(f"remote SSE did not reconnect automatically: {Proxy.stream_path_values}")
+        Proxy.wait_for_stream(stream_path, count=2)
         refresh_history(terminal, "远程断线恢复中文任务", "remote durable history")
         terminal.send("/continue\r\r")
         terminal.drain(f"会话 {new_id}  ·  completed", 50, "remote resume after reconnect")
