@@ -15,11 +15,6 @@ import (
 	"jig/session"
 )
 
-const (
-	streamRetryMin = 300 * time.Millisecond
-	streamRetryMax = 5 * time.Second
-)
-
 func (b *HTTPBackend) Subscribe(ctx context.Context, id string, after int64) (<-chan StreamItem, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	out := make(chan StreamItem, 64)

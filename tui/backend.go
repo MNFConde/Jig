@@ -19,6 +19,11 @@ import (
 	"jig/workflow"
 )
 
+const (
+	streamRetryMin = 300 * time.Millisecond
+	streamRetryMax = 5 * time.Second
+)
+
 // StreamItem is either a transient model output frame or a committed event.
 type StreamItem struct {
 	Output *core.OutputFrame
@@ -253,66 +258,7 @@ func (b LocalBackend) PublishWorkflow(ctx context.Context, input []byte) (core.P
 	return b.Service.PublishWorkflow(ctx, input)
 }
 func (b LocalBackend) Subscribe(ctx context.Context, id string, after int64) (<-chan StreamItem, func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	out := make(chan StreamItem, 64)
-	frames, stopFrames := b.Service.SubscribeOutput(ctx, id)
-	go func() {
-		defer close(out)
-		ticker := time.NewTicker(300 * time.Millisecond)
-		defer ticker.Stop()
-		defer func() {
-			if stopFrames != nil {
-				stopFrames()
-			}
-		}()
-		cursor := after
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case frame, ok := <-frames:
-				if !ok {
-					if ctx.Err() != nil {
-						return
-					}
-					select {
-					case out <- StreamItem{Error: errors.New("output observer disconnected; reconnecting from durable events")}:
-					case <-ctx.Done():
-						return
-					}
-					frames, stopFrames = b.Service.SubscribeOutput(ctx, id)
-					continue
-				}
-				select {
-				case out <- StreamItem{Output: &frame}:
-				case <-ctx.Done():
-					return
-				}
-			case <-ticker.C:
-				_, events, next, err := b.Service.ReadEventBatch(ctx, id, cursor)
-				if err != nil {
-					select {
-					case out <- StreamItem{Error: err}:
-					case <-ctx.Done():
-					}
-					return
-				}
-				for i := range events {
-					event := events[i]
-					cursor = event.Seq
-					select {
-					case out <- StreamItem{Event: &event}:
-					case <-ctx.Done():
-						return
-					}
-				}
-				if next > cursor {
-					cursor = next
-				}
-			}
-		}
-	}()
-	return out, cancel
+	return subscribeLocal(ctx, b.Service, id, after)
 }
 
 type HTTPBackend struct {
