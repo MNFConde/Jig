@@ -32,6 +32,7 @@ type loadedMsg struct {
 	err        error
 }
 type actionMsg struct {
+	request    uint64
 	generation uint64
 	sessionID  string
 	state      session.Session
@@ -39,14 +40,6 @@ type actionMsg struct {
 	name       string
 	inputKind  string
 	inputRun   bool
-}
-type refreshMsg struct {
-	generation uint64
-	sessionID  string
-	state      session.Session
-	events     []session.Event
-	cursor     int64
-	err        error
 }
 type streamMsg struct {
 	generation uint64
@@ -146,8 +139,16 @@ type model struct {
 	activeStep                int
 	loading                   bool
 	inFlight                  bool
+	pendingWrites             map[string]uint64
+	writeRequest              uint64
+	writeEpoch                uint64
+	requireRefresh            bool
+	loadingSession            string
+	writeFinishedDuringLoad   bool
+	diagnosisRequest          uint64
 	status                    string
 	cancelWatch               func()
+	refreshState              refreshState
 	stream                    <-chan StreamItem
 	generation                uint64
 	newSession                bool
@@ -216,6 +217,9 @@ func (m *model) Init() tea.Cmd {
 }
 
 func (m *model) loadSession(id string, create bool) tea.Cmd {
+	m.loadingSession = id
+	m.writeFinishedDuringLoad = false
+	m.stopRefresh()
 	if m.cancelWatch != nil {
 		m.cancelWatch()
 		m.cancelWatch = nil
@@ -281,7 +285,6 @@ func (m *model) loadSession(id string, create bool) tea.Cmd {
 func (m *model) openSession(id string) tea.Cmd {
 	m.setPage(pageSessions)
 	m.newSession = false
-	m.inFlight = false
 	m.loading = true
 	m.status = "正在切换会话…"
 	return tea.Batch(m.loadSession(id, false), m.input.Focus())
@@ -392,22 +395,13 @@ func nextStream(channel <-chan StreamItem, id string, generation uint64) tea.Cmd
 	}
 }
 
-func (m *model) refresh() tea.Cmd {
-	id, after := m.state.ID, m.cursor
-	generation := m.generation
-	return func() tea.Msg {
-		state, events, cursor, err := m.backend.ReadEventBatch(m.ctx, id, after)
-		return refreshMsg{generation: generation, sessionID: id, state: state, events: events, cursor: cursor, err: err}
-	}
-}
-
 func (m *model) perform(name string, action func() (session.Session, error)) tea.Cmd {
-	m.inFlight = true
+	request := m.startWrite()
 	m.status = name + "…"
 	id, generation := m.state.ID, m.generation
 	return func() tea.Msg {
 		state, err := action()
-		return actionMsg{generation: generation, sessionID: id, state: state, err: err, name: name}
+		return actionMsg{request: request, generation: generation, sessionID: id, state: state, err: err, name: name}
 	}
 }
 
@@ -439,10 +433,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 				m.log = nil
 				m.recovery = nil
-				m.partial.Reset()
-				m.partialOp = ""
+				m.clearOutput(false)
 			}
-			m.status = "读取失败：" + msg.err.Error()
+			_, m.inFlight = m.pendingWrites[m.state.ID]
+			m.requireRefresh = true
+			m.writeFinishedDuringLoad = false
+			m.status = "读取失败：" + msg.err.Error() + "；可用 /status 重新核对"
 			m.log = append(m.log, errorStyle.Render(m.status))
 			if m.state.ID != "" {
 				return m, m.watch()
@@ -450,12 +446,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.state, m.definition, m.events, m.cursor = msg.state, msg.definition, msg.events, msg.cursor
-		m.inFlight = false
+		_, m.inFlight = m.pendingWrites[m.state.ID]
+		m.requireRefresh = m.writeFinishedDuringLoad
+		m.writeFinishedDuringLoad = false
 		m.recovery = nil
 		m.log = nil
-		m.activeNode, m.activeStep = "", 0
-		m.partial.Reset()
-		m.partialOp = ""
+		m.clearOutput(false)
 		m.status = "会话已打开"
 		if m.definition.Simulation == "mock-v1" {
 			m.log = append(m.log, "[模拟] 演示使用固定响应和预设工具结果，不访问工作目录。")
@@ -470,81 +466,17 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncViewport()
 		watch := m.watch()
+		if m.requireRefresh {
+			return m, tea.Batch(watch, m.refresh())
+		}
 		if m.state.Status == "failed" || m.state.Status == "pending_confirmation" {
 			return m, tea.Batch(watch, m.failure())
 		}
 		return m, watch
 	case actionMsg:
-		if msg.generation != m.generation || msg.sessionID != m.state.ID {
-			return m, nil
-		}
-		m.inFlight = false
-		m.logOperation(msg.name, msg.err)
-		if msg.state.ID != "" && msg.state.Revision >= m.state.Revision {
-			m.state = msg.state
-		}
-		if msg.err != nil {
-			m.status = msg.name + "失败：" + msg.err.Error()
-			m.log = append(m.log, errorStyle.Render(m.status))
-			if m.partial.Len() > 0 {
-				m.log = append(m.log, mutedStyle.Render("[未提交输出] ")+m.partial.String())
-			}
-			m.partial.Reset()
-			m.partialOp = ""
-		} else {
-			if msg.inputKind == "task" && msg.inputRun && msg.state.ID == m.state.ID &&
-				msg.state.Revision == m.state.Revision && m.state.Status == "ready" && m.state.Clarification == nil {
-				id, revision := msg.state.ID, msg.state.Revision
-				return m, m.perform("推进", func() (session.Session, error) { return m.backend.Advance(m.ctx, id, revision) })
-			}
-			m.status = fmt.Sprintf("%s完成：%s（revision %d）", msg.name, m.state.Status, m.state.Revision)
-			if msg.inputKind == "task" {
-				m.status = "已记录任务或回复，输入 /run 或 /continue 推进"
-			}
-			if m.state.Clarification != nil {
-				m.status = "等待澄清，请回复后再推进"
-			}
-			m.partial.Reset()
-			m.partialOp = ""
-			m.activeNode, m.activeStep = "", 0
-		}
-		if msg.name == "失败查询" {
-			return m, nil
-		}
-		return m, m.refresh()
+		return m, m.finishWrite(msg)
 	case refreshMsg:
-		if msg.generation != m.generation || msg.sessionID != m.state.ID {
-			return m, nil
-		}
-		// A refresh can finish after a newer SSE event has already advanced the
-		// visible cursor. Its state snapshot predates that event and must not
-		// reset the status/revision shown by the terminal. Re-read from the
-		// latest cursor so dropping this snapshot cannot lose the final refresh.
-		if msg.cursor < m.cursor {
-			return m, m.refresh()
-		}
-		if msg.err != nil {
-			m.logOperation("refresh_session", msg.err)
-			m.status = "状态读取失败：" + msg.err.Error()
-			return m, nil
-		}
-		if msg.state.ID != "" && msg.state.Revision >= m.state.Revision {
-			m.state = msg.state
-		}
-		for _, event := range msg.events {
-			if event.Seq > m.cursor {
-				m.events = append(m.events, event)
-				m.cursor = event.Seq
-			}
-		}
-		if msg.cursor > m.cursor {
-			m.cursor = msg.cursor
-		}
-		m.syncViewport()
-		if m.state.Status == "failed" || m.state.Status == "pending_confirmation" {
-			return m, m.failure()
-		}
-		return m, nil
+		return m, m.handleRefresh(msg)
 	case sessionsMsg:
 		if msg.generation != m.generation {
 			return m, nil
@@ -643,27 +575,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewport()
 		return m, nil
 	case failureMsg:
-		if msg.generation != m.generation || msg.sessionID != m.state.ID {
-			return m, nil
-		}
-		m.status = fmt.Sprintf("失败状态 %s（revision %d）；可恢复操作：%s", msg.failure.Status, msg.failure.Revision, strings.Join(msg.failure.Recovery, ", "))
-		m.recovery = append(m.recovery[:0], msg.failure.Recovery...)
-		for _, action := range msg.failure.Actions {
-			m.log = append(m.log, fmt.Sprintf("动作 %s · 结果已知：%t", action.Key, action.HasResult))
-		}
-		for _, option := range msg.failure.Recovery {
-			switch option {
-			case "retry":
-				m.log = append(m.log, "可用：/retry [动作键]，先核查失败原因和动作结果")
-			case "confirm":
-				m.log = append(m.log, "可用：/confirm 动作键 JSON，确认实际结果")
-			}
-		}
-		for _, event := range msg.failure.Events {
-			m.log = append(m.log, renderEvent(event))
-		}
-		m.syncViewport()
-		return m, nil
+		return m, m.finishFailure(msg)
 	case streamMsg:
 		if msg.generation != m.generation || msg.sessionID != m.state.ID {
 			return m, nil
@@ -674,16 +586,14 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.streamLost = false
 			if wasLost {
 				m.status = "连接恢复，正在核对已提交状态…"
-				return m, tea.Batch(nextStream(m.stream, m.state.ID, m.generation), m.refresh())
+				return m, tea.Batch(nextStream(m.stream, m.state.ID, m.generation), m.refreshAfterReconnect())
 			}
 		}
 		if item.Error != nil {
 			m.logOperation("event_stream", item.Error)
 			m.streamLost = true
 			m.log = append(m.log, mutedStyle.Render("[流中断] 临时输出已丢弃，正在续接持久事件"))
-			m.partial.Reset()
-			m.partialOp = ""
-			m.activeNode, m.activeStep = "", 0
+			m.clearOutput(false)
 			m.status = "事件流断开，正在按持久游标重连；未提交文本已丢弃"
 			return m, nextStream(m.stream, m.state.ID, m.generation)
 		}
@@ -703,30 +613,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.syncViewport()
 			}
 		}
-		if item.Event != nil {
-			event := *item.Event
-			if event.Seq > m.cursor {
-				m.events = append(m.events, event)
-				m.cursor = event.Seq
-				switch event.Type {
-				case "paused", "completed":
-					m.partial.Reset()
-					m.partialOp = ""
-					m.activeNode, m.activeStep = "", 0
-				case "failed", "pending_confirmation":
-					if m.partial.Len() > 0 {
-						m.log = append(m.log, mutedStyle.Render("[未提交输出] ")+m.partial.String())
-					}
-					m.partial.Reset()
-					m.partialOp = ""
-					m.activeNode, m.activeStep = "", 0
-				}
-				m.status = "收到已提交事件；正在同步状态…"
-				return m, tea.Batch(nextStream(m.stream, m.state.ID, m.generation), m.refresh())
-			}
+		if item.Event != nil && m.applyEvent(*item.Event) {
+			m.syncViewport()
+			return m, tea.Batch(nextStream(m.stream, m.state.ID, m.generation), m.refreshAfterEvent())
 		}
 		if item.State != nil && item.State.Revision >= m.state.Revision {
-			m.state = *item.State
+			m.acceptState(*item.State)
 		}
 		return m, nextStream(m.stream, m.state.ID, m.generation)
 	case streamClosedMsg:
@@ -746,6 +638,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.cancelWatch != nil {
 				m.cancelWatch()
 			}
+			m.stopRefresh()
 			return m, tea.Quit
 		}
 		if form := m.runtimeModelSetup; form != nil {
@@ -959,6 +852,9 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	}
 	fields := strings.Fields(text)
+	if len(fields) > 0 && fields[0] == "/status" {
+		return m.checkStatus(fields)
+	}
 	if len(fields) > 0 && fields[0] == "/model" {
 		if m.newSession && m.demoAllowed && m.definition.Model != nil {
 			m.modelAllowed = true
@@ -993,7 +889,7 @@ func (m *model) submit(text string) tea.Cmd {
 				m.status = "请先回复待澄清的问题"
 				return nil
 			}
-			if m.inFlight || m.state.ID == "" {
+			if !m.allowWrite("run") {
 				return nil
 			}
 			id, revision := m.state.ID, m.state.Revision
@@ -1009,7 +905,7 @@ func (m *model) submit(text string) tea.Cmd {
 					m.status = "请直接回复待澄清的问题"
 					return nil
 				}
-				if m.inFlight || m.state.ID == "" {
+				if !m.allowWrite("run") {
 					return nil
 				}
 				id, revision := m.state.ID, m.state.Revision
@@ -1029,7 +925,6 @@ func (m *model) submit(text string) tea.Cmd {
 			m.newSession = true
 			m.modelAllowed = false
 			m.demoAllowed = m.preferOfflineDemo
-			m.inFlight = false
 			m.loading = true
 			m.status = "正在创建会话…"
 			return m.loadSession("", true)
@@ -1051,7 +946,7 @@ func (m *model) submit(text string) tea.Cmd {
 			}
 			return m.openSession(id)
 		case "/retry":
-			if m.inFlight {
+			if !m.allowWrite("retry") {
 				return nil
 			}
 			action := ""
@@ -1061,7 +956,10 @@ func (m *model) submit(text string) tea.Cmd {
 			id, revision := m.state.ID, m.state.Revision
 			return m.perform("重试授权", func() (session.Session, error) { return m.backend.Retry(m.ctx, id, revision, action) })
 		case "/confirm":
-			if len(fields) < 3 || m.inFlight {
+			if !m.allowWrite("confirm") {
+				return nil
+			}
+			if len(fields) < 3 {
 				m.status = "用法：/confirm ACTION_KEY JSON_COMMAND_RESULT"
 				return nil
 			}
@@ -1212,6 +1110,9 @@ func (m *model) submit(text string) tea.Cmd {
 			}
 			return m.openSession(m.state.ID)
 		case "/failure":
+			if m.requireRefresh {
+				return m.refresh()
+			}
 			return m.failure()
 		case "/help":
 			m.showHelp()
@@ -1225,7 +1126,7 @@ func (m *model) submit(text string) tea.Cmd {
 }
 
 func (m *model) sendInput(text, intent string) tea.Cmd {
-	if m.inFlight || m.state.ID == "" || strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || !m.allowWrite("input") {
 		return nil
 	}
 	backend, ok := m.backend.(InputBackend)
@@ -1235,30 +1136,13 @@ func (m *model) sendInput(text, intent string) tea.Cmd {
 	}
 	id, revision := m.state.ID, m.state.Revision
 	generation := m.generation
-	m.inFlight = true
+	request := m.startWrite()
 	m.status = "正在处理输入…"
 	return func() tea.Msg {
 		turn, err := backend.Input(m.ctx, id, revision, text, intent)
-		return actionMsg{generation: generation, sessionID: id, state: turn.Session, err: err, name: "处理输入",
+		return actionMsg{request: request, generation: generation, sessionID: id, state: turn.Session, err: err, name: "处理输入",
 			inputKind: turn.Kind, inputRun: hasRecovery(turn.Recovery, "run")}
 	}
-}
-
-func (m *model) failure() tea.Cmd {
-	id, generation := m.state.ID, m.generation
-	return func() tea.Msg {
-		failure, err := m.backend.Failure(m.ctx, id)
-		if err != nil {
-			return actionMsg{name: "失败查询", err: err, sessionID: id, generation: generation}
-		}
-		return failureMsg{failure: failure, sessionID: id, generation: generation}
-	}
-}
-
-type failureMsg struct {
-	failure    session.Failure
-	sessionID  string
-	generation uint64
 }
 
 func (m *model) View() string {
@@ -1410,6 +1294,10 @@ func (m *model) pageContent() []string {
 		lines := []string{"↑↓选择 · Enter 打开/恢复 · /sessions [next|prev] 分页 · /find 关键词 搜索 · /history 刷新历史 · /new 新建"}
 		if m.state.ID != "" {
 			switch {
+			case m.inFlight:
+				lines = append(lines, "写请求正在执行，可查看历史和诊断。")
+			case m.requireRefresh:
+				lines = append(lines, "正在核对持久状态，暂不能写入；可用 /status 重查。")
 			case m.state.Clarification != nil:
 				lines = append(lines, "当前会话等待澄清，请直接回复问题。")
 			case m.state.Status == "paused":
@@ -1456,7 +1344,7 @@ func (m *model) pageContent() []string {
 				"会话：/new /sessions /find /switch ID /history。",
 				"工作流：/workflow · /workflow set model.FIELD JSON_VALUE。",
 				"网页：/workflow editor · /workflow save PATH · /workflow publish。",
-				"设置 /settings refresh；本地 model JSON|off；恢复 /failure /confirm /retry。",
+				"设置 /settings refresh；本地 model JSON|off；核对 /status，恢复 /failure /confirm /retry。",
 			}
 		}
 		return []string{
@@ -1466,7 +1354,7 @@ func (m *model) pageContent() []string {
 			"网页：/workflow editor；保存：/workflow save PATH；外部地址需确认同一数据库，返回用 /workflow editor returned。",
 			"设置：/settings model 打开本地模型表单；/settings refresh 刷新设置。",
 			"对话：直接输入或回复问题；/task TEXT 明确提交任务；/run 和 /continue 推进。",
-			"失败：/failure /confirm KEY JSON /retry；/demo /model；Ctrl+C退出。",
+			"核对 /status，失败：/failure /confirm KEY JSON /retry；/demo /model；Ctrl+C退出。",
 		}
 	default:
 		if m.definition.Simulation == "mock-v1" {

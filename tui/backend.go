@@ -333,8 +333,10 @@ func NewHTTPBackend(base string) (*HTTPBackend, error) {
 }
 
 type httpAPIError struct {
-	Code    string
-	Message string
+	Status   int
+	snapshot session.Session
+	Code     string
+	Message  string
 }
 
 func (e *httpAPIError) Error() string {
@@ -387,12 +389,16 @@ func (b *HTTPBackend) request(ctx context.Context, method, path string, body any
 			} `json:"error"`
 			Session *apiState `json:"session"`
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&failure)
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&failure)
 		message := failure.Error.Message
 		if message == "" {
 			message = resp.Status
 		}
-		return &httpAPIError{Code: failure.Error.Code, Message: message}
+		apiErr := &httpAPIError{Status: resp.StatusCode, Code: failure.Error.Code, Message: message}
+		if decodeErr == nil && failure.Session != nil && (resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusUnprocessableEntity) {
+			apiErr.snapshot = failure.Session.session()
+		}
+		return apiErr
 	}
 	if target == nil {
 		_, err = io.Copy(io.Discard, resp.Body)
@@ -443,10 +449,23 @@ func (b *HTTPBackend) Status(ctx context.Context, id string) (session.Session, e
 	err := b.request(ctx, http.MethodGet, sessionPath(id), nil, &result)
 	return result.session(), err
 }
+
+// A failed write may still have committed. Ignore partial success bodies and
+// accept only a matching, non-stale snapshot from the error envelope.
+func writeResult(id string, revision int64, state session.Session, err error) (session.Session, error) {
+	if err == nil {
+		return state, nil
+	}
+	if api, ok := errors.AsType[*httpAPIError](err); ok && api.snapshot.ID == id && api.snapshot.Revision >= revision && api.snapshot.Status != "" {
+		return api.snapshot, err
+	}
+	return session.Session{}, err
+}
+
 func (b *HTTPBackend) Append(ctx context.Context, id string, revision int64, text string) (session.Session, error) {
 	var result apiState
 	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/messages", map[string]any{"revision": revision, "text": text}, &result)
-	return result.session(), err
+	return writeResult(id, revision, result.session(), err)
 }
 func (b *HTTPBackend) Input(ctx context.Context, id string, revision int64, text, intent string) (session.InputResult, error) {
 	var result session.InputResult
@@ -455,12 +474,16 @@ func (b *HTTPBackend) Input(ctx context.Context, id string, revision int64, text
 	if errors.As(err, &apiErr) && apiErr.Code == "not_found" && apiErr.Message == http.StatusText(http.StatusNotFound) {
 		err = errors.New("服务端不支持对话输入，请升级。旧服务可用 /add TEXT 追加消息，再用 /run 显式推进")
 	}
-	return result, err
+	if err != nil {
+		state, err := writeResult(id, revision, session.Session{}, err)
+		return session.InputResult{Session: state}, err
+	}
+	return result, nil
 }
 func (b *HTTPBackend) Advance(ctx context.Context, id string, revision int64) (session.Session, error) {
 	var result apiState
 	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/step", map[string]int64{"revision": revision}, &result)
-	return result.session(), err
+	return writeResult(id, revision, result.session(), err)
 }
 func (b *HTTPBackend) Confirm(ctx context.Context, id string, revision int64, action string, resultJSON []byte) (session.Session, error) {
 	var result apiState
@@ -470,12 +493,12 @@ func (b *HTTPBackend) Confirm(ctx context.Context, id string, revision int64, ac
 		Result   json.RawMessage `json:"result"`
 	}{revision, action, json.RawMessage(resultJSON)}
 	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/confirm", body, &result)
-	return result.session(), err
+	return writeResult(id, revision, result.session(), err)
 }
 func (b *HTTPBackend) Retry(ctx context.Context, id string, revision int64, action string) (session.Session, error) {
 	var result apiState
 	err := b.request(ctx, http.MethodPost, sessionPath(id)+"/retry", map[string]any{"revision": revision, "action": action}, &result)
-	return result.session(), err
+	return writeResult(id, revision, result.session(), err)
 }
 func (b *HTTPBackend) Failure(ctx context.Context, id string) (session.Failure, error) {
 	var result struct {

@@ -11,7 +11,7 @@ import (
 type commandSource func() []string
 
 var builtinCommandSource commandSource = func() []string {
-	return []string{"/run", "/continue", "/task", "/add", "/new", "/switch", "/open", "/retry", "/confirm", "/sessions", "/find", "/workflow", "/settings", "/history", "/failure", "/help", "/demo", "/model"}
+	return []string{"/run", "/continue", "/task", "/add", "/new", "/switch", "/open", "/retry", "/confirm", "/sessions", "/find", "/workflow", "/settings", "/history", "/status", "/failure", "/help", "/demo", "/model"}
 }
 
 type commandHint struct {

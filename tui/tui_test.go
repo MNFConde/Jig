@@ -587,18 +587,25 @@ func TestFailureQueryAndRecoveryCommandsUseDurableRevision(t *testing.T) {
 	if backend.confirmID != "session-recovery" || backend.confirmRevision != 7 || backend.confirmAction != "command:build" || string(backend.confirmResult) != `{"exit_code":0,"stdout":"ok"}` || confirmation.state.Revision != 8 {
 		t.Fatalf("confirmation request=%+v result=%s msg=%+v", backend, backend.confirmResult, confirmation)
 	}
-	updated, _ = m.Update(confirmation)
+	updated, refresh := m.Update(confirmation)
 	m = *updated.(*model)
 	if m.inFlight || m.state.Revision != 8 {
 		t.Fatalf("confirmation completion state=%+v", m.state)
 	}
 
+	if len(m.recovery) != 0 || m.submit("/retry") != nil {
+		t.Fatal("confirmation left obsolete recovery options available")
+	}
+	backend.readState = session.Session{ID: "session-recovery", Revision: 9, Status: "failed"}
+	backend.failureResult = session.Failure{Session: backend.readState, Revision: 9, Status: "failed", Recovery: []string{"retry"}}
+	_, diagnose := m.Update(refresh())
+	m.Update(diagnose())
 	retry := m.submit("/retry")
 	if retry == nil {
 		t.Fatal("retry authorization returned no operation")
 	}
 	retried := retry().(actionMsg)
-	if backend.retryID != "session-recovery" || backend.retryRevision != 8 || backend.retryAction != "" || retried.state.Revision != 9 {
+	if backend.retryID != "session-recovery" || backend.retryRevision != 9 || backend.retryAction != "" || retried.state.Revision != 10 {
 		t.Fatalf("retry request=%+v msg=%+v", backend, retried)
 	}
 }
@@ -1014,7 +1021,8 @@ func TestFailureRefreshShowsDiagnosisAndRecovery(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("missing failure query")
 	}
-	_, _ = m.Update(failureMsg{sessionID: "s", failure: session.Failure{Status: "failed", Recovery: []string{"retry"}, Events: []session.Event{{Type: "failure_diagnostic", Data: []byte(`{"code":"model_timeout"}`)}}}})
+	b.failureResult = session.Failure{Session: m.state, Status: "failed", Recovery: []string{"retry"}, Events: []session.Event{{Type: "failure_diagnostic", Data: []byte(`{"code":"model_timeout"}`)}}}
+	m.Update(cmd())
 	if !strings.Contains(m.status, "retry") || !strings.Contains(strings.Join(m.log, "\n"), "model_timeout") || !strings.Contains(strings.Join(m.log, "\n"), "/retry") {
 		t.Fatalf("status=%s log=%v", m.status, m.log)
 	}
