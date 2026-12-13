@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"jig/session"
@@ -17,80 +16,57 @@ import (
 var _ tea.Model = (*model)(nil)
 
 type model struct {
-	ctx                      context.Context
-	backend                  Backend
-	editorOptions            RunOptions
-	workDir                  string
-	initialID                string
-	state                    session.Session
-	definition               workflow.Definition
-	activeWorkflow           workflow.Definition
-	activeWorkflowLoaded     bool
-	activeWorkflowLoading    bool
-	activeWorkflowRequest    uint64
-	activeWorkflowError      string
-	workflowDraft            []byte
-	workflowDraftSource      string
-	workflowDraftVersion     string
-	workflowValidatedVersion string
-	workflowDiagnostic       string
-	workflowBusy             bool
-	workflowDraftDirty       bool
-	workflowEditorStarting   bool
-	workflowEditor           *EditorHandle
-	workflowEditorReturned   bool
-	workflowEditorConfirmURL bool
-	workflowRemoteEditorOpen bool
-	exitPending              bool
-	events                   []session.Event
-	cursor                   int64
-	input                    textinput.Model
-	commandHint              commandHint
-	viewport                 viewport.Model
-	width                    int
-	height                   int
-	log                      []string
-	partial                  strings.Builder
-	partialOp                string
-	retiredOp                string
-	partialBase              *int64
-	streamLost               bool
-	activeNode               string
-	activeStep               int
-	loading                  bool
-	inFlight                 bool
-	pendingWrites            map[string]uint64
-	writeRequest             uint64
-	writeEpoch               uint64
-	requireRefresh           bool
-	loadingSession           string
-	writeFinishedDuringLoad  bool
-	diagnosisRequest         uint64
-	status                   string
-	cancelWatch              func()
-	refreshState             refreshState
-	stream                   <-chan StreamItem
-	generation               uint64
-	newSession               bool
-	demoAllowed              bool
-	modelAllowed             bool
-	preferOfflineDemo        bool
-	requireModelChoice       bool
-	page                     page
-	previousPage             page
-	modalBasePage            page
-	modalBaseNavFocused      bool
-	modalInput               textinput.Model
-	modalScroll              int
-	modalScrollFocused       bool
-	navFocused               bool
-	navSelection             int
-	sessions                 []session.SessionSummary
-	sessionNext              string
-	sessionPages             []string
-	sessionIndex             int
-	sessionBusy              bool
-	diagnosis                session.Failure
+	drafts        map[string]inputDraft
+	ctx           context.Context
+	backend       Backend
+	editorOptions RunOptions
+	workDir       string
+	initialID     string
+	state         session.Session
+	definition    workflow.Definition
+	workflowModel
+	exitPending bool
+	events      []session.Event
+	cursor      int64
+	input       textinput.Model
+	commandHint commandHint
+	historyModel
+	width                   int
+	height                  int
+	log                     []string
+	partial                 strings.Builder
+	partialOp               string
+	retiredOp               string
+	partialBase             *int64
+	streamLost              bool
+	activeNode              string
+	activeStep              int
+	loading                 bool
+	inFlight                bool
+	pendingWrites           map[string]uint64
+	writeRequest            uint64
+	writeEpoch              uint64
+	requireRefresh          bool
+	loadingSession          string
+	writeFinishedDuringLoad bool
+	diagnosisRequest        uint64
+	status                  string
+	cancelWatch             func()
+	refreshState            refreshState
+	stream                  <-chan StreamItem
+	generation              uint64
+	newSession              bool
+	demoAllowed             bool
+	modelAllowed            bool
+	preferOfflineDemo       bool
+	requireModelChoice      bool
+	page                    page
+	previousPage            page
+	dialogModel
+	navFocused   bool
+	navSelection int
+	sessionListModel
+	diagnosis session.Failure
 	settingsModel
 }
 

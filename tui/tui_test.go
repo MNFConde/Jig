@@ -647,8 +647,7 @@ func TestSubmitGuardsLoadingModelSelectionAndRuntimeSettings(t *testing.T) {
 func TestSessionShortIDAmbiguityIsReportedBeforeOpening(t *testing.T) {
 	backend := &sessionListTestBackend{testBackend: &testBackend{}}
 	m := model{
-		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
-		sessions: []session.SessionSummary{{ID: "abcdef0011111111"}, {ID: "abcdef0022222222"}},
+		ctx: context.Background(), backend: backend, input: textinputModelForTest(), sessionListModel: sessionListModel{sessions: []session.SessionSummary{{ID: "abcdef0011111111"}, {ID: "abcdef0022222222"}}},
 	}
 	if cmd := m.submit("/switch ABCDEF00"); cmd != nil || !strings.Contains(m.status, "匹配多个") {
 		t.Fatalf("ambiguous short ID status=%q command=%t", m.status, cmd != nil)
@@ -724,10 +723,10 @@ func TestRemoteSessionSummaryLabelsServerPathAndUnknownTime(t *testing.T) {
 		page:    pageSessions,
 		width:   100,
 		height:  30,
-		sessions: []session.SessionSummary{{
+
+		input: textinputModelForTest(), sessionListModel: sessionListModel{sessions: []session.SessionSummary{{
 			ID: strings.Repeat("a", 32), Status: "paused", WorkDir: "/server/work", WorkflowVersion: "v1",
-		}},
-		input: textinputModelForTest(),
+		}}},
 	}
 	m.syncViewport()
 	view := m.View()

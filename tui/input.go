@@ -11,7 +11,7 @@ func (m *model) updateInput(message tea.Msg) tea.Cmd {
 		_, cmd := form.Update(message)
 		return cmd
 	}
-	if m.page == pageSettings {
+	if m.page == pageSettings || m.page == pagePalette {
 		var cmd tea.Cmd
 		m.modalInput, cmd = m.modalInput.Update(message)
 		return cmd
@@ -38,48 +38,13 @@ func (m *model) submit(text string) tea.Cmd {
 	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
 		return m.sendInput(text, "auto")
 	}
-	switch fields[0] {
-	case "/run", "/continue":
-		return m.advanceSession()
-	case "/task", "/add":
-		return m.submitTask(text, fields)
-	case "/retry":
-		return m.retryAction(fields)
-	case "/confirm":
-		return m.confirmAction(text, fields)
-	case "/new":
-		return m.createSession()
-	case "/switch", "/open":
-		return m.switchSession(fields)
-	case "/sessions":
-		return m.browseSessions(fields)
-	case "/status":
-		return m.checkStatus(fields)
-	case "/find":
-		query := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
-		return m.loadSessions("find", query)
-	case "/workflow":
-		return m.submitWorkflow(text, fields)
-	case "/settings":
-		return m.submitSettings(text)
-	case "/history":
-		if m.state.ID == "" {
-			m.status = "当前没有可刷新的会话历史"
-			return nil
+	for _, entry := range builtins.commands {
+		if entry.name == fields[0] {
+			return entry.run(m, text, fields)
 		}
-		return m.openSession(m.state.ID)
-	case "/failure":
-		if m.requireRefresh {
-			return m.refresh()
-		}
-		return m.failure()
-	case "/help":
-		m.showHelp()
-		return nil
-	default:
-		m.status = "未知命令：" + fields[0] + "（输入 /help 查看）"
-		return nil
 	}
+	m.status = "未知命令：" + fields[0] + "（输入 /help 查看）"
+	return nil
 }
 
 func (m *model) handleModelChoice(fields []string) bool {
@@ -88,7 +53,7 @@ func (m *model) handleModelChoice(fields []string) bool {
 		command = fields[0]
 	}
 	switch command {
-	case "/help", "/sessions", "/switch", "/open", "/new", "/find", "/history", "/workflow", "/settings", "/status":
+	case "/latest", "/help", "/sessions", "/switch", "/open", "/new", "/find", "/history", "/workflow", "/settings", "/status":
 		return false
 	case "/model":
 		if m.newSession && m.demoAllowed && m.definition.Model != nil {
@@ -118,4 +83,29 @@ func (m *model) handleModelChoice(fields []string) bool {
 		return true
 	}
 	return false
+}
+
+type inputDraft struct {
+	value  string
+	cursor int
+}
+
+func (m *model) switchDraft(next string) {
+	if next == m.state.ID || next == "" {
+		return
+	}
+	if m.drafts == nil {
+		m.drafts = make(map[string]inputDraft)
+	}
+	if m.state.ID != "" {
+		if m.input.Value() == "" {
+			delete(m.drafts, m.state.ID)
+		} else {
+			m.drafts[m.state.ID] = inputDraft{m.input.Value(), m.input.Position()}
+		}
+	}
+	draft := m.drafts[next]
+	m.input.SetValue(draft.value)
+	m.input.SetCursor(draft.cursor)
+	m.commandHint = commandHint{}
 }

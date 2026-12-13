@@ -16,8 +16,7 @@ import (
 func TestModalRestoresDraftAndReceivesStream(t *testing.T) {
 	m := model{
 		ctx: context.Background(), state: session.Session{ID: "session-a", Status: "ready"},
-		input: textinputModelForTest(), page: pageWorkflow, width: 48, height: 12,
-		workflowDraft: []byte("未保存的工作流草稿"), workflowDraftDirty: true,
+		input: textinputModelForTest(), page: pageWorkflow, width: 48, height: 12, workflowModel: workflowModel{workflowDraft: []byte("未保存的工作流草稿"), workflowDraftDirty: true},
 	}
 	m.input.SetValue("保留的中文输入")
 	m.syncViewport()

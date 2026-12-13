@@ -313,7 +313,15 @@ def mock_demo_acceptance(binary, root):
         terminal.send("/")
         terminal.drain("/run", 10, "reopen command hint")
         terminal.send("\x1b")
-        time.sleep(0.2)  # Let the terminal distinguish Esc from an Alt sequence.
+        terminal.drain("Ctrl+P命令", 10, "hint dismissed and main shortcuts restored")
+        terminal.send("\x10")
+        terminal.drain("命令面板", 10, "open command palette")
+        terminal.send("最新")
+        terminal.drain("/latest", 10, "filter command palette")
+        terminal.send("\x1b")
+        terminal.drain("Ctrl+P命令", 10, "cancel palette without submitting")
+        if state(binary, db, demo_id)["revision"] != 0:
+            raise RuntimeError("command palette cancellation changed the session")
         terminal.send("\x15")
         terminal.resize(40, 140)
         terminal.send("你好\r")

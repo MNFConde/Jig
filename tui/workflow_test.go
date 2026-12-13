@@ -148,7 +148,7 @@ func TestWorkflowDraftSaveDoesNotOverwriteAndClearsDirtyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(dir, "saved draft.json")
-	m := model{ctx: context.Background(), input: textinputModelForTest(), workflowDraft: raw, workflowDraftSource: source, workflowDraftDirty: true}
+	m := model{ctx: context.Background(), input: textinputModelForTest(), workflowModel: workflowModel{workflowDraft: raw, workflowDraftSource: source, workflowDraftDirty: true}}
 	save := m.submit("/workflow save " + strconv.Quote(destination))
 	updated, _ := m.Update(save())
 	m = *updated.(*model)
@@ -194,15 +194,15 @@ func TestWorkflowEditorCloseRefreshesActiveWithoutReplacingDraft(t *testing.T) {
 	m := model{
 		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
 		page: pageWorkflow, state: sessionForWorkflowTest("session-a", "pinned-version"),
-		activeWorkflow: oldActive, activeWorkflowLoaded: true,
-		workflowDraft: []byte("uncommitted draft"), workflowDraftDirty: true,
+
 		editorOptions: RunOptions{
 			StartEditor: func(context.Context) (EditorHandle, error) {
 				startCalls++
 				return EditorHandle{URL: "http://127.0.0.1:43121", Done: done}, nil
 			},
 			OpenBrowser: func(url string) error { openedURL = url; return openErr },
-		},
+		}, workflowModel: workflowModel{activeWorkflow: oldActive, activeWorkflowLoaded: true,
+			workflowDraft: []byte("uncommitted draft"), workflowDraftDirty: true},
 	}
 	start := m.submit("/workflow editor")
 	if startCalls != 0 || start == nil {
@@ -249,15 +249,15 @@ func TestExternalWorkflowEditorRequiresSameStoreConfirmationAndRefreshesOnReturn
 	m := model{
 		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
 		page: pageWorkflow, state: sessionForWorkflowTest("session-a", "pinned-version"),
-		activeWorkflow: oldActive, activeWorkflowLoaded: true,
-		workflowDraft: []byte("current draft"), workflowDraftDirty: true,
+
 		editorOptions: RunOptions{EditorURL: "https://127.0.0.1:44121/", OpenBrowser: func(url string) error {
 			openCalls++
 			if url != "https://127.0.0.1:44121" {
 				t.Fatalf("opened URL=%q", url)
 			}
 			return nil
-		}},
+		}}, workflowModel: workflowModel{activeWorkflow: oldActive, activeWorkflowLoaded: true,
+			workflowDraft: []byte("current draft"), workflowDraftDirty: true},
 	}
 	if cmd := m.submit("/workflow editor"); cmd != nil || openCalls != 0 || !m.workflowEditorConfirmURL {
 		t.Fatal("external editor opened before same-store confirmation")
@@ -304,7 +304,7 @@ func TestEditorURLRequiresAValidLoopbackOrigin(t *testing.T) {
 }
 
 func TestWorkflowExitRequiresConfirmationForUnsavedDraft(t *testing.T) {
-	m := model{workflowDraftDirty: true, input: textinputModelForTest()}
+	m := model{input: textinputModelForTest(), workflowModel: workflowModel{workflowDraftDirty: true}}
 	updated, firstCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	m = *updated.(*model)
 	if !m.exitPending || !strings.Contains(m.status, "未保存修改") {
@@ -374,7 +374,7 @@ func TestWorkflowCanCopyActiveAndSessionSnapshotsIntoDrafts(t *testing.T) {
 	m := model{
 		ctx: context.Background(), backend: backend, input: textinputModelForTest(),
 		state:      sessionForWorkflowTest("session-pinned", pinned.Version),
-		definition: pinned, activeWorkflow: active, activeWorkflowLoaded: true,
+		definition: pinned, workflowModel: workflowModel{activeWorkflow: active, activeWorkflowLoaded: true},
 	}
 
 	m.copyWorkflowToDraft("active")
@@ -444,9 +444,8 @@ func TestWorkflowPathArgumentAndFailedPublishRefreshBranches(t *testing.T) {
 	}
 	m := model{
 		ctx: context.Background(), backend: manager, input: textinputModelForTest(),
-		state:         sessionForWorkflowTest("session-pinned", "pinned-version"),
-		workflowDraft: raw, workflowDraftVersion: definition.Version,
-		workflowValidatedVersion: definition.Version, workflowDraftDirty: true,
+		state: sessionForWorkflowTest("session-pinned", "pinned-version"), workflowModel: workflowModel{workflowDraft: raw, workflowDraftVersion: definition.Version,
+			workflowValidatedVersion: definition.Version, workflowDraftDirty: true},
 	}
 	cmd := m.runWorkflowOperation("publish")
 	if cmd == nil {
@@ -508,11 +507,11 @@ func TestWorkflowPageKeepsActionsVisibleInShortTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := model{
-		page:           pageWorkflow,
-		state:          sessionForWorkflowTest("session-a", definition.Version),
-		activeWorkflow: definition, activeWorkflowLoaded: true,
+		page:  pageWorkflow,
+		state: sessionForWorkflowTest("session-a", definition.Version),
+
 		definition: definition, status: "活跃工作流已刷新", width: 48, height: 12,
-		input: textinputModelForTest(),
+		input: textinputModelForTest(), workflowModel: workflowModel{activeWorkflow: definition, activeWorkflowLoaded: true},
 	}
 	m.syncViewport()
 	view := m.View()

@@ -15,6 +15,7 @@ const (
 	pageWorkflow
 	pageSettings
 	pageHelp
+	pagePalette
 )
 
 var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
@@ -48,9 +49,31 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return cmd
 	}
-	if msg.Type == tea.KeyF1 {
-		m.showHelp()
-		return nil
+	if m.page == pagePalette {
+		return m.paletteKey(msg)
+	}
+	for _, entry := range builtins.pages {
+		if entry.shortcut == 0 || msg.Type != entry.shortcut {
+			continue
+		}
+		switch entry.id {
+		case pageHelp:
+			m.showHelp()
+			return nil
+		case pagePalette:
+			if m.page == pageSettings || m.page == pageHelp || m.navFocused || m.loading {
+				return nil
+			}
+			m.modalBasePage = m.page
+			m.modalBaseNavFocused = m.navFocused
+			m.page = pagePalette
+			m.modalScroll = 0
+			m.modalInput = textinput.New()
+			m.modalInput.Width = max(1, min(64, m.width-10))
+			m.modalInput.Placeholder = "搜索命令"
+			m.input.Blur()
+			return m.modalInput.Focus()
+		}
 	}
 	if m.page == pageHelp || m.page == pageSettings {
 		return m.updateModalKey(msg)
@@ -121,15 +144,15 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if msg.Type == tea.KeyUp || msg.Type == tea.KeyDown || msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown {
 		if m.page == pageSessions && !m.navFocused && len(m.sessions) > 0 && (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) {
 			if msg.Type == tea.KeyUp {
-				m.sessionIndex = (m.sessionIndex + len(m.sessions) - 1) % len(m.sessions)
+				m.sessionListModel.move(-1)
 			} else {
-				m.sessionIndex = (m.sessionIndex + 1) % len(m.sessions)
+				m.sessionListModel.move(1)
 			}
 			m.syncViewport()
 			return nil
 		}
 		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		cmd = m.historyModel.scroll(msg)
 		return cmd
 	}
 	return m.updateInput(msg)
@@ -191,6 +214,9 @@ func (m *model) handleNavigationKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	case tea.KeyEnter:
 		return true, m.enterPage()
 	case tea.KeyRunes:
+		if msg.Paste {
+			return false, nil
+		}
 		switch string(msg.Runes) {
 		case "1", "2", "3":
 			m.navSelection = int(msg.Runes[0] - '1')

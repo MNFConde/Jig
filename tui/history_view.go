@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"jig/session"
@@ -21,36 +22,11 @@ func (m *model) rebuildLog() {
 		lines = append(lines, m.settingsLogLines()...)
 	}
 	if m.page == pageSessions {
-		switch {
-		case m.sessionBusy:
-			lines = append(lines, mutedStyle.Render("正在读取会话摘要…"))
-		case len(m.sessions) == 0:
-			lines = append(lines, mutedStyle.Render("当前页没有会话；/sessions 可重新查询。"))
-		default:
-			lines = append(lines, "会话摘要（显示短 ID，Enter 使用稳定 ID 打开）：")
-			pathKind := "本地路径"
-			if remote, ok := m.backend.(interface{ Remote() bool }); ok && remote.Remote() {
-				pathKind = "服务端路径"
-			}
-			for index, item := range m.sessions {
-				updated := "未知"
-				if item.UpdatedAt != nil {
-					updated = item.UpdatedAt.UTC().Format("2006-01-02 15:04")
-				}
-				line := fmt.Sprintf("[%d] %s · %s · r%d · 更新 %s · 工作流 %s · %s: %s", index+1, shortID(item.ID), item.Status, item.Revision, updated, shortVersion(item.WorkflowVersion), pathKind, item.WorkDir)
-				if index == m.sessionIndex {
-					lines = append(lines, activeStyle.Render("▶ "+line))
-				} else {
-					lines = append(lines, line)
-				}
-			}
-			if m.sessionNext != "" {
-				lines = append(lines, mutedStyle.Render("还有更多会话：/sessions next"))
-			}
-			if len(m.sessionPages) > 1 {
-				lines = append(lines, mutedStyle.Render("返回上一页：/sessions prev"))
-			}
+		pathKind := "本地路径"
+		if remote, ok := m.backend.(interface{ Remote() bool }); ok && remote.Remote() {
+			pathKind = "服务端路径"
 		}
+		lines = append(lines, m.sessionListModel.lines(pathKind)...)
 	}
 	for _, event := range m.events {
 		if line := renderEvent(event); line != "" {
@@ -65,8 +41,10 @@ func (m *model) rebuildLog() {
 	}
 	lines = append(lines, m.log...)
 	lines = m.appendDiagnosis(lines)
-	m.viewport.SetContent(strings.Join(lines, "\n"))
-	m.viewport.GotoBottom()
+	m.historyModel.show(lines, m.state.ID, m.page)
+	if m.page == pageSessions && len(m.sessions) > 0 && !m.sessionBusy {
+		m.viewport.SetYOffset(max(0, m.sessionIndex+1-m.viewport.Height/2))
+	}
 }
 
 func (m *model) syncViewport() {
@@ -161,4 +139,51 @@ func (m *model) appendDiagnosis(lines []string) []string {
 		}
 	}
 	return lines
+}
+
+func (m *sessionListModel) lines(pathKind string) []string {
+	var lines []string
+	switch {
+	case m.sessionBusy:
+		lines = append(lines, mutedStyle.Render("正在读取会话摘要…"))
+	case len(m.sessions) == 0:
+		lines = append(lines, mutedStyle.Render("当前页没有会话；/sessions 可重新查询。"))
+	default:
+		lines = append(lines, "会话摘要（显示短 ID，Enter 使用稳定 ID 打开）：")
+		for index, item := range m.sessions {
+			updated := "未知"
+			if item.UpdatedAt != nil {
+				updated = item.UpdatedAt.UTC().Format("2006-01-02 15:04")
+			}
+			line := fmt.Sprintf("[%d] %s · %s · r%d · 更新 %s · 工作流 %s · %s: %s", index+1, shortID(item.ID), item.Status, item.Revision, updated, shortVersion(item.WorkflowVersion), pathKind, item.WorkDir)
+			if index == m.sessionIndex {
+				lines = append(lines, activeStyle.Render("▶ "+line))
+			} else {
+				lines = append(lines, line)
+			}
+		}
+		if m.sessionNext != "" {
+			lines = append(lines, mutedStyle.Render("还有更多会话：/sessions next"))
+		}
+		if len(m.sessionPages) > 1 {
+			lines = append(lines, mutedStyle.Render("返回上一页：/sessions prev"))
+		}
+	}
+	return lines
+}
+
+func (m *historyModel) scroll(msg tea.KeyMsg) tea.Cmd {
+	var cmd tea.Cmd
+	m.viewport, cmd = m.viewport.Update(msg)
+	return cmd
+}
+
+func (m *historyModel) show(lines []string, id string, current page) {
+	follow := m.sessionID != id || m.currentPage != current || m.viewport.AtBottom() || m.viewport.TotalLineCount() == 0
+	m.sessionID = id
+	m.currentPage = current
+	m.viewport.SetContent(strings.Join(lines, "\n"))
+	if follow {
+		m.viewport.GotoBottom()
+	}
 }

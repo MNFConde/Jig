@@ -86,3 +86,10 @@ func LookupCredential(endpoint, ref string) (string, bool) {
 	}
 	return "", false
 }
+
+// ForgetTemporaryCredential discards an uncommitted form's temporary key.
+func ForgetTemporaryCredential(endpoint, ref string) {
+	if strings.HasPrefix(ref, localPrefix+endpointID(endpoint)+"_") {
+		temporary.Delete(ref)
+	}
+}

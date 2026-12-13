@@ -3,19 +3,10 @@ package tui
 import (
 	"fmt"
 	"strings"
-
-	"github.com/charmbracelet/lipgloss"
-)
-
-var (
-	headingStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	mutedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-	activeStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Bold(true)
 )
 
 func (m *model) View() string {
-	if m.page == pageHelp || m.page == pageSettings {
+	if m.page == pageHelp || m.page == pageSettings || m.page == pagePalette {
 		background := *m
 		background.page = m.modalBasePage
 		background.navFocused = m.modalBaseNavFocused
@@ -38,7 +29,7 @@ func (m *model) baseView() string {
 		b.WriteByte('\n')
 		b.WriteString(m.navigationView())
 		b.WriteByte('\n')
-		for _, line := range m.pageContent() {
+		for _, line := range m.visibleDetails() {
 			b.WriteString(mutedStyle.Render(fitText(line, m.width)))
 			b.WriteByte('\n')
 		}
@@ -89,7 +80,7 @@ func (m *model) baseView() string {
 	}
 	b.WriteString(m.navigationView())
 	b.WriteByte('\n')
-	for _, line := range m.pageContent() {
+	for _, line := range m.visibleDetails() {
 		b.WriteString(mutedStyle.Render(fitText(line, m.width)))
 		b.WriteByte('\n')
 	}
@@ -124,22 +115,14 @@ func (m *model) baseView() string {
 }
 
 func (m *model) pageName() string {
-	switch m.page {
-	case pageSessions:
-		return "会话"
-	case pageWorkflow:
-		return "工作流"
-	case pageSettings:
-		return "设置"
-	case pageHelp:
-		return "帮助"
-	default:
-		return "首页"
-	}
+	return builtins.title(m.page)
 }
 
 func (m *model) navigationView() string {
-	items := []string{"[1] 会话", "[2] 工作流", "[3] 设置"}
+	items := make([]string, len(navigationPages))
+	for i, id := range navigationPages {
+		items[i] = fmt.Sprintf("[%d] %s", i+1, builtins.title(id))
+	}
 	if m.navFocused {
 		items[m.navSelection] = "▶ " + items[m.navSelection]
 	} else {
@@ -150,6 +133,22 @@ func (m *model) navigationView() string {
 		}
 	}
 	return fitText("导航  "+strings.Join(items, "  "), m.width)
+}
+
+// Leave enough space for the status, editor, footer and at least one history row.
+func (m *model) visibleDetails() []string {
+	lines := m.pageContent()
+	if m.height <= 0 {
+		return lines
+	}
+	reserved := 6
+	if m.state.ID != "" {
+		reserved++
+	}
+	if m.showGraph() {
+		reserved++
+	}
+	return lines[:min(len(lines), max(0, m.height-reserved))]
 }
 
 func (m *model) pageContent() []string {
@@ -202,16 +201,20 @@ func (m *model) pageContent() []string {
 	case pageSettings:
 		return m.settingsPageContent()
 	case pageHelp:
+		var catalog []string
+		for _, c := range builtins.matches("", m.backend) {
+			catalog = append(catalog, c.name+" · "+c.label)
+		}
 		if (m.width > 0 && m.width <= 56) || (m.height > 0 && m.height <= 12) {
-			return []string{
+			return append([]string{
 				"Tab导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回。",
 				"会话：/new /sessions /find /switch ID /history。",
 				"工作流：/workflow · /workflow set model.FIELD JSON_VALUE。",
 				"网页：/workflow editor · /workflow save PATH · /workflow publish。",
 				"设置 /settings refresh；本地 model JSON|off；核对 /status，恢复 /failure /confirm /retry。",
-			}
+			}, catalog...)
 		}
-		return []string{
+		return append([]string{
 			"Tab 导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回 · F1帮助。",
 			"会话：/new /sessions /find /switch ID /history。",
 			"工作流：/workflow；/workflow set model.FIELD JSON_VALUE 或 nodes.ID.prompt JSON_STRING。",
@@ -219,7 +222,7 @@ func (m *model) pageContent() []string {
 			"设置：/settings model 打开本地模型表单；/settings refresh 刷新设置。",
 			"对话：直接输入或回复问题；/task TEXT 明确提交任务；/run 和 /continue 推进。",
 			"核对 /status，失败：/failure /confirm KEY JSON /retry；/demo /model；Ctrl+C退出。",
-		}
+		}, catalog...)
 	default:
 		if m.definition.Simulation == "mock-v1" {
 			return []string{"模拟演示 · /task 开始 · /task 模拟失败 可体验恢复 · /settings model 配置模型"}
@@ -234,13 +237,17 @@ func (m *model) pageContent() []string {
 }
 
 func (m *model) footerHint() string {
+	if len(m.commandHintLines()) > 0 {
+		return "↑↓ 选择 · Enter 补全 · Esc 取消"
+	}
+
 	if m.navFocused {
 		return "↑↓选择 · 1–3直达 · Enter打开 · Tab输入 · Esc返回"
 	}
 	if m.width > 0 && m.width <= 56 {
-		return "Tab导航 · F1帮助 · /help命令 · Ctrl+C退出"
+		return "Tab导航 · F1帮助 · Ctrl+P命令 · Ctrl+C退出"
 	}
-	return "Tab 导航 · ↑↓ 选择 · Enter 打开 · F1 帮助 · Esc 返回 · Ctrl+C 退出"
+	return "Tab 导航 · ↑↓ 选择 · Enter 打开 · F1 帮助 · Ctrl+P 命令 · Esc 返回 · Ctrl+C 退出"
 }
 
 func (m *model) showGraph() bool {
@@ -283,7 +290,7 @@ func (m *model) fixedRows() int {
 func (m *model) baseFixedRows() int {
 	if m.compactLayout() {
 		// title, status, navigation, input and footer
-		rows := 5 + len(m.pageContent())
+		rows := 5 + len(m.visibleDetails())
 		if m.state.ID != "" {
 			rows++
 		}
@@ -330,6 +337,8 @@ func (m *model) sessionStatusLine() string {
 		return m.status
 	case m.state.Clarification != nil:
 		return "等待澄清 · " + m.state.Clarification.Text
+	case m.state.Status == "failed" || m.state.Status == "pending_confirmation":
+		return m.status + " · /failure 查看恢复操作"
 	case m.state.Status == "paused":
 		return "已暂停 · 按 Enter 继续 · " + m.status
 	default:

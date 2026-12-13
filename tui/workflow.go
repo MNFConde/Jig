@@ -185,7 +185,7 @@ func (m *model) copyWorkflowToDraft(source string) {
 	m.status = "已复制为草稿；当前活跃版本未改变"
 }
 
-func (m *model) setWorkflowDraft(raw []byte, source string) {
+func (m *workflowModel) setWorkflowDraft(raw []byte, source string) {
 	m.workflowDraft = append(m.workflowDraft[:0], raw...)
 	m.workflowDraftSource = source
 	m.workflowDraftVersion = ""
@@ -200,18 +200,9 @@ func (m *model) setWorkflowDraft(raw []byte, source string) {
 }
 
 func (m *model) editWorkflowDraft(path string, value []byte) error {
-	if len(m.workflowDraft) == 0 {
-		return fmt.Errorf("尚无草稿；先用 /workflow load PATH 或 /workflow use active|session 载入")
-	}
-	if m.workflowBusy {
-		return fmt.Errorf("工作流操作正在进行，请稍候")
-	}
-	updated, err := editWorkflowJSON(m.workflowDraft, path, value)
-	if err != nil {
+	if err := m.workflowModel.edit(path, value); err != nil {
 		return err
 	}
-	m.setWorkflowDraft(updated, m.workflowDraftSource)
-	m.workflowDraftDirty = true
 	m.exitPending = false
 	m.status = "已修改工作流草稿 " + path + "；原始未知字段仍保留，校验结果已清除"
 	m.syncViewport()
@@ -690,4 +681,20 @@ func workflowJSONLines(definition workflow.Definition) []string {
 		return []string{errorStyle.Render("工作流定义无法显示：" + err.Error())}
 	}
 	return strings.Split(string(data), "\n")
+}
+
+func (m *workflowModel) edit(path string, value []byte) error {
+	if len(m.workflowDraft) == 0 {
+		return fmt.Errorf("尚无草稿；先用 /workflow load PATH 或 /workflow use active|session 载入")
+	}
+	if m.workflowBusy {
+		return fmt.Errorf("工作流操作正在进行，请稍候")
+	}
+	updated, err := editWorkflowJSON(m.workflowDraft, path, value)
+	if err != nil {
+		return err
+	}
+	m.setWorkflowDraft(updated, m.workflowDraftSource)
+	m.workflowDraftDirty = true
+	return nil
 }

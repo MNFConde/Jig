@@ -6,14 +6,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// commandSource is the boundary for future sources such as loaded Skills.
-// Stage 9 supplies only built-in commands; completion never executes a source.
-type commandSource func() []string
-
-var builtinCommandSource commandSource = func() []string {
-	return []string{"/run", "/continue", "/task", "/add", "/new", "/switch", "/open", "/retry", "/confirm", "/sessions", "/find", "/workflow", "/settings", "/history", "/status", "/failure", "/help", "/demo", "/model"}
-}
-
 type commandHint struct {
 	items                []string
 	selected, start, end int
@@ -35,7 +27,8 @@ func (m *model) refreshCommandHint() {
 		end++
 	}
 	prefix := string(value[start:pos])
-	for _, candidate := range builtinCommandSource() {
+	for _, entry := range builtins.matches("", m.backend) {
+		candidate := entry.name
 		if strings.HasPrefix(candidate, prefix) {
 			m.commandHint.items = append(m.commandHint.items, candidate)
 		}

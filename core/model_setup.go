@@ -71,3 +71,7 @@ func ListModels(ctx context.Context, baseURL, ref string) ([]string, error) {
 	}
 	return names, nil
 }
+
+func ForgetTemporaryCredential(baseURL, ref string) {
+	modeladapter.ForgetTemporaryCredential(baseURL, ref)
+}

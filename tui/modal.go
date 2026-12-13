@@ -89,6 +89,11 @@ func (m *model) modalView(background string) string {
 		}
 		footer = "Esc 关闭 · Tab 切换焦点 · ↑↓ 滚动"
 	}
+	if m.page == pagePalette {
+		title = builtins.title(pagePalette)
+		content = m.paletteLines()
+		footer = "↑↓ 选择 · Enter 填入 · Esc 取消"
+	}
 	if m.page == pageHelp {
 		content = m.pageContent()
 	}

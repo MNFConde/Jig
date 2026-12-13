@@ -26,6 +26,7 @@ type sessionsMsg struct {
 	action      string
 	cursor      string
 	selectedID  string
+	missing     string
 	pageCursors []string
 }
 
@@ -180,6 +181,7 @@ func (m *model) loadSessions(action, query string) tea.Cmd {
 		if needle == "" {
 			return sessionsMsg{err: fmt.Errorf("用法：/find 关键词"), generation: generation, action: "find"}
 		}
+		seen := map[string]bool{"": true}
 		pageCursors := []string{""}
 		page, err := lister.ListSessions(m.ctx, 20, "")
 		for err == nil {
@@ -194,9 +196,13 @@ func (m *model) loadSessions(action, query string) tea.Cmd {
 				}
 			}
 			if page.NextCursor == "" {
-				return sessionsMsg{err: fmt.Errorf("没有匹配的会话：%s", query), generation: generation, action: "find"}
+				return sessionsMsg{missing: query, generation: generation, action: "find"}
 			}
 			cursor := page.NextCursor
+			if seen[cursor] {
+				return sessionsMsg{err: fmt.Errorf("分页游标重复"), generation: generation, action: action}
+			}
+			seen[cursor] = true
 			pageCursors = append(pageCursors, cursor)
 			page, err = lister.ListSessions(m.ctx, 20, cursor)
 		}
@@ -210,6 +216,7 @@ func (m *model) handleLoaded(msg loadedMsg) tea.Cmd {
 	}
 	m.loading = false
 	m.logOperation("load_session", msg.err)
+	m.switchDraft(msg.state.ID)
 	if msg.err != nil {
 		if msg.state.ID != "" && msg.state.ID != m.state.ID {
 			m.state = msg.state
@@ -270,29 +277,11 @@ func (m *model) handleSessions(msg sessionsMsg) tea.Cmd {
 		m.status = "会话列表读取失败：" + msg.err.Error() + "；可用 /sessions 重试"
 		return nil
 	}
-	m.sessions = msg.page.Items
-	m.sessionNext = msg.page.NextCursor
-	switch msg.action {
-	case "first":
-		m.sessionPages = []string{""}
-	case "next":
-		m.sessionPages = append(m.sessionPages, msg.cursor)
-	case "prev":
-		if len(m.sessionPages) > 1 {
-			m.sessionPages = m.sessionPages[:len(m.sessionPages)-1]
-		}
-	case "find":
-		m.sessionPages = msg.pageCursors
+	if msg.missing != "" {
+		m.status = "没有匹配的会话：" + msg.missing + " · /find 重新搜索"
+		return nil
 	}
-	m.sessionIndex = 0
-	if msg.selectedID != "" {
-		for index, item := range m.sessions {
-			if item.ID == msg.selectedID {
-				m.sessionIndex = index
-				break
-			}
-		}
-	}
+	m.sessionListModel.applyPage(msg)
 	if len(m.sessions) == 0 {
 		m.status = "暂无会话"
 	} else if msg.action == "find" {
@@ -356,4 +345,36 @@ func (m *model) browseSessions(fields []string) tea.Cmd {
 		}
 	}
 	return m.loadSessions(action, "")
+}
+
+func (m *sessionListModel) applyPage(msg sessionsMsg) {
+	m.sessions = msg.page.Items
+	m.sessionNext = msg.page.NextCursor
+	switch msg.action {
+	case "first":
+		m.sessionPages = []string{""}
+	case "next":
+		m.sessionPages = append(m.sessionPages, msg.cursor)
+	case "prev":
+		if len(m.sessionPages) > 1 {
+			m.sessionPages = m.sessionPages[:len(m.sessionPages)-1]
+		}
+	case "find":
+		m.sessionPages = msg.pageCursors
+	}
+	m.sessionIndex = 0
+	if msg.selectedID != "" {
+		for index, item := range m.sessions {
+			if item.ID == msg.selectedID {
+				m.sessionIndex = index
+				break
+			}
+		}
+	}
+}
+
+func (m *sessionListModel) move(delta int) {
+	if n := len(m.sessions); n > 0 {
+		m.sessionIndex = (m.sessionIndex + delta + n) % n
+	}
 }

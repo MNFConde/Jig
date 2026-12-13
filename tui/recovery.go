@@ -18,17 +18,14 @@ func (m *model) allowWrite(operation string) bool {
 		return false
 	case m.requireRefresh:
 		m.status = "尚未核对写入结果，请用 /status 重新查询"
+	case core.SessionActionAllowed(m.state.Status, m.diagnosis.Recovery, operation):
+		return true
 	case m.state.Status == "completed":
 		m.status = "会话已完成，请新建会话"
 	case operation == "retry" || operation == "confirm":
-		if (m.state.Status == "failed" || m.state.Status == "pending_confirmation") && hasRecovery(m.diagnosis.Recovery, operation) {
-			return true
-		}
 		m.status = "当前没有此恢复操作，请用 /failure 查看诊断"
-	case m.state.Status == "failed" || m.state.Status == "pending_confirmation":
-		m.status = "请用 /failure 查看当前恢复操作"
 	default:
-		return true
+		m.status = "请用 /failure 查看当前恢复操作"
 	}
 	return false
 }
