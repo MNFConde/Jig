@@ -2,7 +2,7 @@
 type: index
 status: active
 summary: "Jig 的文档入口与事实来源"
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 文档地图
@@ -19,18 +19,18 @@ updated: 2026-12-13
 
 | 文档 | 内容 |
 | --- | --- |
-| [需求基线](requirements.md) | 首版用户能力和验收目标。 |
+| [需求基线](requirements.md) | 首版用户能力与 Crush 迁移验收目标。 |
 
 ### 规范
 
 | 文档 | 内容 |
 | --- | --- |
-| [架构总纲](00-architecture.md) | 核心、存储、CLI、服务和界面的依赖方向。 |
+| [架构总纲](00-architecture.md) | 当前依赖方向、Crush 原生终端与独立工作流宿主。 |
 | [首版契约](10-contracts.md) | 工作流、会话、事件、CLI、HTTP 和交互 TUI 的对外行为。 |
 | [模型适配设计](11-model-adapter.md) | 阶段 3 模型快照、Eino Runner、受控工具和失败观测。 |
 | [会话历史检查点、回退与分叉](12-session-history.md) | 阶段 3.6 历史检查点、回退和分叉契约及验收口径。 |
 | [会话上下文压缩](12-context-compression.md) | 阶段 3.7 摘要来源、检查点上下文替换与兼容契约。 |
-| [可集成核心与能力插件规划](13-plugin-architecture.md) | 待实施的核心接口、宿主注入、插件边界、权限与验收顺序。 |
+| [可集成核心与能力插件规划](13-plugin-architecture.md) | 其他宿主可选的插件设计、权限与恢复边界。 |
 
 ### 论证
 
