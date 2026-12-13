@@ -146,3 +146,9 @@ Linux 本地文件系统 worktree 上，README 对应 `make check PNPM='corepack
 ## 阶段 T 联合复验
 
 2026-12-13 起以[阶段 T 验收矩阵](phase-t.md#t17-自动验收矩阵)统一跟踪本阶段补验。配置、中文粘贴、快捷键、缩放、会话重启、断线及故障恢复均有自动回归。原生 CI、真实服务和人工抽查分别记录，历史版本的通过记录不计入新候选。使用者只复核输入法组合、字体配色、键盘舒适度和系统授权弹窗，见[共用记录](phase-t.md#人工抽查)。
+
+## 2026-12-14 阶段 9 关闭记录
+
+同一 Jig 提交 `5a1f57173be0a253216017d1a857420896225d91` 的 [Native core regression](https://github.com/MNFConde/Jig/actions/runs/49139154743)、[Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154794) 和 [Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154803) 三项流程均通过。核心回归 Linux、macOS、Windows jobs 通过，候选包三平台作业通过，跨系统 Linux guest 构建及 Windows、macOS 客户端 jobs 通过。结合本记录中 9.1–9.19 的实现、自动回归、README 检查和覆盖率结果，阶段 9.10、9.11 及阶段 9 自动化验收关闭。
+
+此前“需人类复核后才能勾选”的记录反映当时尚未集中阶段 16 验收的排期，现由[执行清单](../../todo.todo)中的阶段 16.0a、16.0b 跟踪真实供应商任务与恢复、真实输入法体验和人工终端抽查。较早的跨系统运行 `49137721007` 曾因 Windows/macOS Linux guest 初始化失败，已在提交 `5a1f571` 的 `49139154803` 中修复并通过。

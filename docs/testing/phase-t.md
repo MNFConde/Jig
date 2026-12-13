@@ -130,3 +130,13 @@ Linux 原生库测试需 D-Bus 和 gnome-keyring，在私有会话和临时数�
 | Linux | 待记录 | 待验 | 待验 | 未验 |
 | macOS | 待记录 | 待验 | 待验 | 未验 |
 | Windows | 待记录 | 待验 | 待验 | 未验 |
+
+### 2026-12-14 同一候选三平台 CI
+
+较早的 Jig 提交 `5a65c5542739e61721e88de92b0042780f301e1b` 上，[Native core regression](https://github.com/MNFConde/Jig/actions/runs/49137721102) 在 Linux、macOS 和 Windows 三个原生 job 均通过，[Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/49137721100) 的三个候选包 job 也均通过。
+
+该提交的 [Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/49137721007) 中，Linux guest 构建及 Linux 客户端 job 通过，macOS 和 Windows 客户端 job 启动 Linux guest 时报告 `Initramfs unpacking failed: write error`，未完成远程 TUI 验收。
+
+随后提交 `5a1f57173be0a253216017d1a857420896225d91` 的三项流程全部通过：[Native core regression](https://github.com/MNFConde/Jig/actions/runs/49139154743) 的 Linux、macOS 和 Windows jobs 通过，[Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154794) 的三平台候选包 jobs 通过，[Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154803) 的 Linux guest 构建、Windows 和 macOS 远程客户端 jobs 通过。由此关闭阶段 9 和 T 的自动化及三平台验收。`real-model` job 本次仍为跳过状态。
+
+真实供应商交互、任务恢复及人工终端体验仍留待[阶段 16](../../todo.todo)验收，三平台自动化结果不代表这些人工或真实服务验收已完成。
