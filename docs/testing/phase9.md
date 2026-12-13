@@ -2,7 +2,7 @@
 type: verification
 status: active
 summary: "阶段 9 TUI 完整操作入口的覆盖率基线、契约交接及验收记录"
-updated: 2026-12-06
+updated: 2026-12-13
 ---
 
 # 阶段 9 验证
@@ -142,3 +142,7 @@ Linux 本地文件系统 worktree 上，README 对应 `make check PNPM='corepack
 2026-12-11：主输入框按光标所在的 `/` 词筛选内置命令，方向键选择、Enter 只补全、Esc 保留草稿并关闭；无匹配时正常输入，帮助和设置弹窗及导航优先。候选来源留出函数边界，尚未接入 Skill。小窗口限制显示行数并随选择滚动。
 
 `GOCACHE=/tmp/jig-go-cache make check-go` 通过；构建 `/tmp/jig-phase919` 后运行 `examples/phase5-pty-e2e.py`、`examples/phase8-pty-e2e.py`、`examples/phase9-pty-e2e.py` 均通过。阶段 9 在 Linux 50×10 PTY 覆盖中文草稿、筛选、方向键、Enter 只补全和 Esc，另有单元测试覆盖光标中间替换、无匹配、窗口焦点和宽度。Windows/macOS 原生终端、真实输入法组合过程及人工复核仍按 9.10–9.11 补验，PTY 输入不等同于人工输入法验收。
+
+## 阶段 T 联合复验
+
+2026-12-13 起以[阶段 T 验收矩阵](phase-t.md#t17-自动验收矩阵)统一跟踪本阶段补验。配置、中文粘贴、快捷键、缩放、会话重启、断线及故障恢复均有自动回归。原生 CI、真实服务和人工抽查分别记录，历史版本的通过记录不计入新候选。使用者只复核输入法组合、字体配色、键盘舒适度和系统授权弹窗，见[共用记录](phase-t.md#人工抽查)。

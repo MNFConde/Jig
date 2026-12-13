@@ -2,7 +2,7 @@
 type: verification
 status: active
 summary: "阶段 8 覆盖率基线与验收记录"
-updated: 2026-12-06
+updated: 2026-12-13
 ---
 
 # 阶段 8 验证
@@ -72,3 +72,7 @@ Linux 本机运行 `python3 -B examples/phase8-pty-e2e.py --binary <解压后的
 最终验收代码提交 `6f5628360b72cfda2853b43e2c96dfdb98fb1928` 的三项推送工作流全部通过：[Native core regression](https://github.com/MNFConde/Jig/actions/runs/47587809447) 的 Linux、Windows、macOS 矩阵，[Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/47587809442) 的三平台原生候选包及 PTY/ConPTY 场景，以及 [Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/47587809361) 的 Linux 客体和 Windows/macOS 客户端验证。首轮 Windows 运行发现并修正了阶段 5 PTY 重试验收等待瞬时状态提示的问题，以及阶段 8 Python 数据库句柄未关闭导致临时目录无法清理的问题；最终 Windows 原生作业通过。凭据泄露检查同时扫描 SQLite 主文件及 `-wal`、`-shm`、`-journal` 等侧文件。
 
 验收只证明模拟 OpenAI 兼容服务、自动 PTY/ConPTY 和候选包覆盖的行为。真实终端显示、中文输入、快捷键及暂停退出后的人工体验，以及使用用户实际服务和凭据完成任务、模型失效/不可达/超时后的真实恢复，仍列入[阶段 9 后补验](../../todo.todo)；不得将其描述为已通过。
+
+## 阶段 T 联合复验
+
+2026-12-13 起以[阶段 T 验收矩阵](phase-t.md#t17-自动验收矩阵)统一跟踪本阶段补验。配置、中文粘贴、快捷键、缩放、会话重启、断线及故障恢复均有自动回归。原生 CI、真实服务和人工抽查分别记录，历史版本的通过记录不计入新候选。使用者只复核输入法组合、字体配色、键盘舒适度和系统授权弹窗，见[共用记录](phase-t.md#人工抽查)。

@@ -8,9 +8,9 @@ Jig 用可配置的工作流组织 Agent 的规划、执行、验证和收尾。
 
 解压发布包后，在目标工作目录运行安装目录中的 `jig tui`（Windows 使用 `jig.exe tui`）。已有有效的 `JIG_MODEL` 和 `JIG_MODEL_BASE_URL` 会直接复用。也可以配置 OpenAI 兼容服务，或按 `d` 选择离线演示。直接输入可以对话或描述任务，用 `/task TEXT` 明确提交任务。工作流提出问题时，先回复，再用 `/continue` 继续。默认数据库位于可执行文件旁，可用 `--db` 或 `JIG_DB` 更改。[用户手册](docs/guide/README.md)
 
-阶段 8 的自动化验收在三平台原生候选包上使用 PTY/ConPTY 覆盖首次引导、离线演示、模型环境复用及暂停后重启恢复；模型端点使用本地模拟服务。真实模型服务任务和真实终端人工抽查列为阶段 9 后补验，详见[阶段 8 验证](docs/testing/phase8.md)。
+[阶段 8 验证](docs/testing/phase8.md)覆盖首次引导、离线演示、模型环境复用和暂停后重启恢复。常规回归使用本地模拟服务，真实模型冒烟测试需单独触发。
 
-阶段 9 的 Linux PTY 自动验收覆盖本地与远程会话、历史、工作流编辑/校验/发布、版本隔离、编辑器关闭和断线恢复；三平台候选包的同一脚本已接入原生发布验收工作流。代理在真实 TTY 中的按键记录不等于人类人工终端抽查；该人工项及尚待原生 CI 运行的项目见[阶段 9 验证](docs/testing/phase9.md)。
+[阶段 9 验证](docs/testing/phase9.md)覆盖本地与远程会话、历史、工作流校验和发布、版本隔离及断线恢复。三平台候选包共用[阶段 T 验收矩阵](docs/testing/phase-t.md#t17-自动验收矩阵)，网页编辑器关闭仅在 Linux 验证。
 
 以下保留固定响应示例，适用于显式发布和验证工作流：
 
@@ -54,7 +54,7 @@ go build -o bin/jig ./cmd/jig
 
 阶段 T 源码版支持 Ctrl+P 搜索命令，在本地模型表单的凭据栏按 Ctrl+K 可以掩码输入 Key，按 Ctrl+T 测试连接并选模型。详见[本地配置](docs/guide/README.md)。
 
-2026-12-13 [阶段 T 验证](docs/testing/phase-t.md)中，业务包语句覆盖率从 **78.9%** 升至 **82.5%**，TUI 包内语句覆盖率从 **79.1%** 升至 **85.9%**。`make check-branch-coverage` 单独统计 Go 分支结果，业务包从 **68.4%** 升至 **72.0%**。Windows 与 macOS 原生终端验收及人工复核仍待完成。
+2026-12-13 [阶段 T 验证](docs/testing/phase-t.md)中，业务包语句覆盖率为 **82.7%**，TUI 包内为 **86.4%**。`make check-branch-coverage` 统计的业务包分支覆盖率为 **72.2%**，TUI 为 **79.0%**。三平台 CI 检查原生凭据库，并对解包后的程序执行终端回归。用 `python3 examples/terminal_gate.py --binary candidate/jig --reports terminal-reports` 在本地复跑，详见[复跑与证据](docs/testing/phase-t.md#复跑与证据)。
 
 2026-12-13 阶段 10 前置专项的 `make check-coverage` 结果为 **78.9%**，比阶段 9 基线 77.1% 提高 1.8 个百分点。Linux 文件系统副本通过 `make check PNPM='corepack pnpm@11.25.0'`。详见[前置专项验证](docs/testing/pre-phase10.md)和[阶段 9 待完成人工复核](docs/testing/phase9.md#9-g-端到端验收与平台范围)。
 
