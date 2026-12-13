@@ -1,8 +1,8 @@
 ---
 type: verification
 status: active
-summary: "原版 Crush 与 Jig 的独立分支实验契约及验收矩阵"
-updated: 2026-12-13
+summary: "Crush 原生终端与 Jig 工作流的集成验证、移植证据和迁移建议"
+updated: 2026-12-14
 ---
 
 # Crush 集成验证
@@ -146,3 +146,51 @@ python3 -B tools/crushprobe/p2model.py "$bin" tmp/p2bridge tui-cancel
 两版三项均通过。假宿主五动作各一次，均零模型请求，状态可见，断开后无自动重试，重连显式查询，普通聊天有回复且历史无控制文本。真实 Jig 与模拟模型组合直接键入 start，关闭终端后首步暂停，重连 status、resume、status 完成，10 个独立运行与会话、2 次推进、1 次写入。写后取消进入 pending_confirmation，自动重跑被阻止。日志在 tmp/p5-crush-{spike,port}-{control,tui,tui-cancel}.log。
 
 限制包括单流程样例宿主只在内存中跟踪子进程，continue 与 resume 共用暂停恢复分支，真实流程实测 resume。终端退出与宿主退出分别由 P5 和 P3 覆盖。原生审批在独立探针验证，工作流写入仍用限定样例审批。未验收真实模型、工作流跨会话审批或生产宿主。
+
+## P6 集成决策与演示
+
+**建议保留一个小型 Crush fork 做下一轮内部试点，暂缓正式迁移。** 原版能执行工具和模型任务，但五个面板命令都会进入聊天。补丁把工作流控制放在编辑器提交前，启用后只让控制动作走本地套接字。Jig 继续独立运行。将来的上游若提供模型调用前可拦截的命令注册、状态提示和断线处理，可用同一套探针验收后移除补丁。
+
+### 模块处置
+
+| 模块 | 下一轮建议 | 交接条件 |
+| --- | --- | --- |
+| Jig core、workflow、session、command | 保留为独立 Go 核心，继续负责流程、验证命令、检查点、并发和未知结果确认 | 先持久化宿主类型与运行关联，防止普通客户端误用实验会话。动作键需覆盖循环内同一节点的多次合法调用 |
+| Jig config、web | 保留流程配置发布、校验及图编辑 | 区分流程配置和 Crush 提供商配置，避免重复保存凭据 |
+| Jig modeladapter、tui、cmd/jig | 试点把模型、工具、聊天和人机交互交给 Crush；原有入口保留作兼容和回退 | 完成跨会话审批、历史读取和回退验收后再决定哪些入口退役 |
+| tools/crushprobe/bridge | 提取 HTTP/SSE 适配和运行核对逻辑，由独立宿主管理 | 隔离样例自动审批、固定任务、临时文件和 Python 进程状态仅用于测试，禁止带入生产 |
+| Crush internal/ui/model | 维持单独补丁，不迁入 Jig 核心，不复制 Agent 或改数据库 | 保持显式启用，核对工作区和宿主绑定。补齐状态常驻展示、待确认操作及权限路由 |
+
+### 演示与回退
+
+两个源码目录同级，分别检出 Jig c4535b3 和 Crush 9b96960，在 Jig 实验目录执行。示例启动临时服务和真实终端，由 tmux 驱动，不需要模型密钥。
+
+```sh
+mkdir -p tmp
+(cd ../Crush && go build -o ../Jig/tmp/p6-crush .)
+go build -o tmp/p6-bridge ./tools/crushprobe/bridge
+python3 -B tools/crushprobe/probe.py tmp/p6-crush --control
+python3 -B tools/crushprobe/p2model.py tmp/p6-crush tmp/p6-bridge tui
+python3 -B tools/crushprobe/p2model.py tmp/p6-crush tmp/p6-bridge tui-cancel
+```
+
+第一项查看五次独立控制和聊天隔离。第二项从终端启动，首步写入并验证 Add，关闭终端后重新连接，查询暂停状态，恢复第二步并完成。第三项在写入后取消，检查重开后仍阻止自动重发。不要在真实项目运行样例宿主。关闭实验入口时先核对未决动作，保留专用数据库和关联记录，用原宿主恢复。取消设置 JIG_CONTROL_SOCKET 可还原默认键位及聊天路径，此后不要把工作流指令粘贴到聊天中。
+
+### 更新成本和放行条件
+
+维护一个可单独移植的提交。每次更新先固定两端 SHA，在隔离目录应用补丁，核对修改文件和实际二进制，再跑服务、UI、上述三项和 P3 故障用例。若编辑器处理链变化，重点检查斜杠、Ctrl+P、输入历史和附件。服务端需复核 202 排队、事件结构、当前会话归属和取消范围。此次旧版模型选择窗口已表明源码无冲突也可能改变运行结果。单次反向移植无法估算长期升级工时。
+
+正式切换前需用真实模型重跑两步流程，验证目标执行会话的原生权限和提问只答一次、普通聊天不受影响，并在宿主重启后恢复同一流程。还需验证不可信工作区无法控制其他项目、跨平台连接和发布条件。若必须侵入 Agent 或存储层、无法可靠隔离会话，或未知写入会自动重发，则暂停迁移，保留现有 Jig 入口。
+
+### P6 复测结果（2026-12-14）
+
+Linux，Go 1.27.4。Jig c4535b3 执行 `make check PNPM='corepack pnpm@11.25.0'`、`make check-coverage`、`make check-branch-coverage` 均退出 0。网页构建仍有基线已存在的 @xyflow/react 模块级 use client 指令警告。
+
+| 业务包 | P0 | P3 | P6 |
+| --- | ---: | ---: | ---: |
+| 语句 | 82.7% | 82.8% | 82.8% |
+| 分支 | 3036/4203（72.2%） | 3055/4225（72.3%） | 3055/4225（72.3%） |
+
+各业务包分支统计与 P3 一致，无下降。分支工具排除循环和布尔短路。Makefile 的业务包范围不含 tools、Python 终端脚本及独立的 Crush 仓库，另行构建的 CLI 进程也不计入语句覆盖率。不能从这两个百分比推断跨进程路径覆盖率。
+
+从干净的 Crush 9b96960 重建，核对 go version -m 的 vcs.modified=false，执行 `go test -count=1 ./internal/server ./internal/ui/model` 通过。上述演示三项通过。另将最后一条命令的模式分别换成 jig、crush、deny，写后终止任一进程均阻止盲重试，拒绝写入后目标文件不存在。原始输出保存在实验工作树 tmp/p6-*.log。模拟服务只验证协议和控制路径，未测真实模型质量或成本。
