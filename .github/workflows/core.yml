@@ -42,3 +42,8 @@ jobs:
       - name: Run full existing Linux Go checks
         if: runner.os == 'Linux'
         run: make check-go
+      - name: Report statement and branch coverage
+        if: runner.os == 'Linux'
+        run: |
+          make check-coverage
+          make check-branch-coverage

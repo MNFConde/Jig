@@ -1,8 +1,9 @@
-.PHONY: check check-go check-web check-coverage package
+.PHONY: check check-go check-web check-coverage check-branch-coverage package
 
 TARGET_ARCH ?= amd64
 PACKAGE_DIR ?= dist
 PNPM ?= pnpm
+BUSINESS_PACKAGE_PATTERNS ?= ./core/... ./command/... ./cmd/jig/... ./modeladapter/... ./session/... ./workflow/... ./tui/... ./web/...
 
 check: check-go check-web
 
@@ -18,8 +19,12 @@ check-coverage:
 	@set -eu; \
 		profile="$$(mktemp)"; \
 		trap 'rm -f "$$profile"' EXIT; \
-		go test -count=1 -coverpkg=jig/core,jig/command,jig/cmd/jig,jig/modeladapter,jig/session,jig/workflow,jig/tui,jig/web -coverprofile="$$profile" ./...; \
+		cover_packages="$$(go list $(BUSINESS_PACKAGE_PATTERNS) | paste -sd, -)"; \
+		go test -count=1 -coverpkg="$$cover_packages" -coverprofile="$$profile" ./...; \
 		go tool cover -func="$$profile" | tail -1
+
+check-branch-coverage:
+	go run ./tools/branchcover --packages '$(BUSINESS_PACKAGE_PATTERNS)'
 
 package:
 	$(PNPM) --dir web install --frozen-lockfile
