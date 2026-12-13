@@ -93,3 +93,11 @@ class TerminalTraceTest(unittest.TestCase):
                 self.assertEqual(record["steps"], ["credential prompt"])
                 self.assertIn("模型配置", record["labels"])
                 self.assertIn("│", record["layout"])
+
+    def test_background_title_does_not_confirm_modal_closed(self):
+        screen = phase5.VTScreen(8, 50)
+        title = "交互 TUI · 首页"
+        screen.feed((title + "\r\n│ 设置").encode())
+        self.assertFalse(phase5.screen_matches(screen, b"", title, 0, absent="│ 设置"))
+        screen.feed(b"\r\x1b[2K")
+        self.assertTrue(phase5.screen_matches(screen, b"", title, 0, absent="│ 设置"))

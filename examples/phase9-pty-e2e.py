@@ -234,9 +234,11 @@ def first_start_acceptance(binary, root, model_url):
     try:
         terminal.drain("ready", 20, "first-start session ready")
         terminal.send("/settings refresh\r")
-        terminal.drain("模型：p9-first", 20, "first-start model reuse")
+        # The home screen remains visible behind the settings dialog.
+        terminal.drain("│ 设置", 10, "first-start settings opened")
+        terminal.drain("│ 模型：p9-first", 20, "first-start model reuse")
         terminal.send("\x1b")
-        terminal.drain("交互 TUI · 首页", 8, "return after first-start model check")
+        terminal.drain("交互 TUI · 首页", 8, "return after first-start model check", absent="│ 设置")
         assert_dialogue_waits(terminal, binary, db, latest_session(db)[0])
         terminal.send("阶段九首次启动中文任务\r")
         terminal.send("\x1bOP")
@@ -250,7 +252,7 @@ def first_start_acceptance(binary, root, model_url):
         terminal.send("\x1b")
         # The paused header is visible under help. Wait for the plan text
         # covered by the dialog to reappear before sending any more keys.
-        terminal.drain("PLAN_LIVE_FRAGMENT_B", 10, "plan visible after closing help")
+        terminal.drain("PLAN_LIVE_FRAGMENT_B", 10, "plan visible after closing help", absent="│ 帮助")
         if "│ 帮助" in terminal.screen.text():
             raise RuntimeError("help was still open after Escape")
         session_id, status, _ = latest_session(db)
@@ -295,7 +297,7 @@ def demo_to_model_acceptance(binary, root, model_url):
         terminal.send("\x1b")
         terminal.drain("已取消模型配置", 10, "cancel model switch")
         terminal.send("\x1b")
-        terminal.drain("交互 TUI · 首页", 10, "return to demo home")
+        terminal.drain("交互 TUI · 首页", 10, "return to demo home", absent="│ 设置")
         assert latest_session(db) == (demo_id, demo_status, demo_version)
 
         terminal.send("/settings model\r")
@@ -378,7 +380,7 @@ def mock_demo_acceptance(binary, root):
         terminal.send("最新")
         terminal.drain("/latest", 10, "filter command palette")
         terminal.send("\x1b")
-        terminal.drain("Ctrl+P命令", 10, "cancel palette without submitting")
+        terminal.drain("Ctrl+P命令", 10, "cancel palette without submitting", absent="│ 命令面板")
         if state(binary, db, demo_id)["revision"] != 0:
             raise RuntimeError("command palette cancellation changed the session")
         terminal.send("\x15")
@@ -457,14 +459,14 @@ def local_acceptance(binary, root, model_url):
         terminal.drain("│ 设置", 10, "keyboard opens settings over the draft")
         terminal.send("\t\x1b[B\t")
         terminal.send("\x1b")
-        terminal.drain("输入问题或任务；", 10, "close settings")
+        terminal.drain("输入问题或任务；", 10, "close settings", absent="│ 设置")
         terminal.drain("未发送的中文草稿", 10, "settings restores the input draft")
         terminal.send("\t\x15")
         terminal.send("/help\r\r")
         terminal.drain("工作流：/workflow", 10, "compact help in a small terminal")
         terminal.resize(40, 140)
         terminal.send("\x1b")
-        terminal.drain("交互 TUI · 首页", 10, "restore full terminal after compact layout")
+        terminal.drain("交互 TUI · 首页", 10, "restore full terminal after compact layout", absent="│ 帮助")
 
         # Exercise the menu with keyboard input, then return to the command path.
         terminal.send("\t2")

@@ -342,8 +342,9 @@ class VTScreen:
                 self.cells[self.row][column] = " "
 
 
-def screen_matches(screen, output, expected, since):
-    if expected not in screen.text():
+def screen_matches(screen, output, expected, since, absent=None):
+    frame = screen.text()
+    if expected not in frame or (absent and absent in frame):
         return False
     if not since:
         return True
@@ -363,10 +364,10 @@ class UnixPTY:
         os.set_blocking(self.master, False)
         self.output = bytearray()
 
-    def drain(self, until, timeout, description, since=0):
+    def drain(self, until, timeout, description, since=0, *, absent=None):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if screen_matches(self.screen, self.output, until, since):
+            if screen_matches(self.screen, self.output, until, since, absent):
                 return
             if self.poll() is not None:
                 raise RuntimeError(f"TUI exited while waiting for {description}; exit={self.poll()}; output={self.text()[-5000:]}")
@@ -463,11 +464,11 @@ class WindowsConPTY:
             time.sleep(0.05)
         raise subprocess.TimeoutExpired("ConPTY child", timeout)
 
-    def drain(self, until, timeout, description, since=0):
+    def drain(self, until, timeout, description, since=0, *, absent=None):
         deadline = time.monotonic() + timeout
         exited_at = None
         while time.monotonic() < deadline:
-            if screen_matches(self.screen, self.output, until, since):
+            if screen_matches(self.screen, self.output, until, since, absent):
                 return
             data = self.read_ready(0.1)
             if data:
@@ -569,11 +570,11 @@ class Terminal:
             os.replace(path + ".tmp", path)
         return record
 
-    def drain(self, until, timeout, description, since=0):
+    def drain(self, until, timeout, description, since=0, *, absent=None):
         self.steps.append(description)
         self.checkpoint()
         try:
-            self.terminal.drain(until, timeout, description, since)
+            self.terminal.drain(until, timeout, description, since, absent=absent)
         except RuntimeError:
             raise RuntimeError(f"terminal wait failed at {description}") from None
 
