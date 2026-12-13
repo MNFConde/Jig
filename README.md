@@ -52,6 +52,10 @@ go build -o bin/jig ./cmd/jig
 
 `make check` 执行 Go 格式、vet、测试与网页检查；只检查一侧可用 `make check-go` 或 `make check-web`。`make check-coverage` 运行 Go 测试并统计业务包语句覆盖率；它不会统计测试中另行构建的 CLI 子进程。Linux 源码包可用 `make package` 构建。文档和验收证据见[文档地图](docs/README.md)，当前步骤见[执行清单](todo.todo)。
 
+阶段 T 源码版支持 Ctrl+P 搜索命令，在本地模型表单的凭据栏按 Ctrl+K 可以掩码输入 Key，按 Ctrl+T 测试连接并选模型。详见[本地配置](docs/guide/README.md)。
+
+2026-12-13 [阶段 T 验证](docs/testing/phase-t.md)中，业务包语句覆盖率从 **78.9%** 升至 **82.5%**，TUI 包内语句覆盖率从 **79.1%** 升至 **85.9%**。`make check-branch-coverage` 单独统计 Go 分支结果，业务包从 **68.4%** 升至 **72.0%**。Windows 与 macOS 原生终端验收及人工复核仍待完成。
+
 2026-12-13 阶段 10 前置专项的 `make check-coverage` 结果为 **78.9%**，比阶段 9 基线 77.1% 提高 1.8 个百分点。Linux 文件系统副本通过 `make check PNPM='corepack pnpm@11.25.0'`。详见[前置专项验证](docs/testing/pre-phase10.md)和[阶段 9 待完成人工复核](docs/testing/phase9.md#9-g-端到端验收与平台范围)。
 
 正式发布构建在 GitHub Actions 的 **Build and release** 工作流手动触发；三平台归档通过原生检查后发布到 [Releases](https://github.com/MNFConde/Jig/releases)。更新版本时先修改 CLI 的版本号，再选择要发布的提交手动运行该工作流；已有版本标签不会被覆盖。
