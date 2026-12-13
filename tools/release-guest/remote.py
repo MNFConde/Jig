@@ -101,7 +101,7 @@ def main():
             raise RuntimeError(f"candidate package does not contain {binary.name}")
         port = free_port()
         base = f"http://127.0.0.1:{port}"
-        command = [args.qemu, "-machine", "accel=tcg", "-cpu", "max", "-m", "512", "-smp", "2",
+        command = [args.qemu, "-machine", "accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2",
                    "-kernel", str(guest / "vmlinuz"), "-initrd", str(guest / "initrd.cpio.gz"),
                    "-append", "console=ttyS0 panic=-1", "-nographic", "-monitor", "none", "-no-reboot",
                    "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:8080",
