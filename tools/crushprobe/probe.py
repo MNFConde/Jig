@@ -2,6 +2,10 @@
 import json, os, subprocess as sp, tempfile, time, threading, uuid, queue, sys
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if '--control' in sys.argv[2:]:
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name('p5probe.py')), run_name='__main__')
+    raise SystemExit
 if not __debug__:
     raise RuntimeError('Run without -O to enable probe assertions')
 binary = str(Path(sys.argv[1]).resolve())

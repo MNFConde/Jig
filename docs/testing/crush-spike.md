@@ -120,3 +120,29 @@ deny 在首次写入审批时明确拒绝，要求服务确认审批已解决且
 从上游 internal/commands/commands.go 的 buildCommandSources 到 internal/ui/model/ui.go 的 ActionRunCustomCommand，命令内容最终传给 sendMessage。插件可增加 provider 和工具，PreToolUse 在工具执行前运行。MCP prompt 能触发服务端处理，但当前入口仍把内容交给模型。对这些路径的判断来自源码审查，实际终端测试覆盖 Markdown 命令。五项均未达到零模型请求和聊天隔离要求，转入 P5 本地薄补丁试验。工作流引擎、权限与模型执行仍可沿用既有边界，暂不决定正式 fork。
 
 另有独立上游问题。在默认选中否时，追加 `--yes-key` 用 y 回答，模型输入为 User answered: no，探针按预期报错。internal/ui/dialog/question_yesno.go 的 HandleKey 记录 lastResponse，QuestionForm 随后读取的 Response 却取自 selectedNo。用 Left 再 Enter 选择是，以及 HTTP 发送 yes=true 均验证模型确实收到肯定回答。不要依赖 y 快捷键完成本实验的交互验收。
+
+## P5 本地接缝验收契约
+
+仅在 TUI 进程显式设置 JIG_CONTROL_SOCKET 为绝对 Unix 套接字路径时启用。编辑框直接提交 /jig start、status、continue、cancel 或 resume。每次向该套接字 POST /v1/<动作> 一次，响应为一行可打印 ASCII 阶段摘要，显示于原生状态栏。无效参数、连接中断或超时不得回落到聊天，不自动重发。宿主持有流程与状态，TUI 重连后显式 status 查询。普通聊天保持原行为。用隔离假宿主验证分发次数、模型请求差值、状态回显和重连，再单独检验真实流程与审批。假宿主通过不代表真实生命周期通过。
+
+P5 生命周期样例只服务于临时项目。start 启动第一步，status 查询子进程结果，暂停后 continue 或 resume 启动第二步。退出终端不终止宿主。仅在写后阻塞样例中允许 cancel，按已持久化的执行会话取消，待确认后禁止继续。审批沿用 P2 限定样例，原生审批另测。
+
+启用 JIG_CONTROL_SOCKET 时空编辑器的 / 直接输入，命令面板仍可用 Ctrl+P 打开。未启用时保留原快捷键。
+
+### P5 验证结果（Linux，2026-12-14）
+
+Crush 本地分支 codex/jig-workflow-spike 提交 9b96960，基线 46995314c5553e96f72e73a48e8d2ab1cc8feb34。已有文件仅 internal/ui/model/ui.go 增 4 删 1，新增 jig.go 65 行、jig_test.go 48 行。未动数据库和 Agent。HTTP 控制超时 3 秒，状态最多 256 字节，重定向或异常响应提示核对状态。控制处理使用 tea.Cmd，当前状态栏是短时提示。未设置环境变量的 --commands 仍通过原版面板、权限拒绝和提问回归。原版直接 --control 负对照在 start 进入聊天时失败。
+
+移植对照为 d0d0fc1859cf2fe8f1392d1b50029a5aed2ac1dc，距基线 8 个提交，是最近更改 ui.go 的 1aa942d 的父提交。直接父版本只改 CLA。用 git diff 4699531 9b96960 导出补丁，在对照源码归档根目录执行 patch -p1 --fuzz=0。两个修改块均偏移一行，无冲突，新增文件逐字节一致。两版均通过 go test -count=1 ./internal/ui/model。旧版需在首次模型选择弹窗确认本地模拟提供商，可能另开聊天会话，探针遍查临时工作区全部会话。此次为向较早版本移植，尚无未来升级保证。
+
+在实验 Jig 根目录分别令 bin 为 tmp/crush-spike、tmp/crush-port，先按 P2 构建 tmp/p2bridge，再执行以下命令。
+
+```sh
+python3 -B tools/crushprobe/probe.py "$bin" --control
+python3 -B tools/crushprobe/p2model.py "$bin" tmp/p2bridge tui
+python3 -B tools/crushprobe/p2model.py "$bin" tmp/p2bridge tui-cancel
+```
+
+两版三项均通过。假宿主五动作各一次，均零模型请求，状态可见，断开后无自动重试，重连显式查询，普通聊天有回复且历史无控制文本。真实 Jig 与模拟模型组合直接键入 start，关闭终端后首步暂停，重连 status、resume、status 完成，10 个独立运行与会话、2 次推进、1 次写入。写后取消进入 pending_confirmation，自动重跑被阻止。日志在 tmp/p5-crush-{spike,port}-{control,tui,tui-cancel}.log。
+
+限制包括单流程样例宿主只在内存中跟踪子进程，continue 与 resume 共用暂停恢复分支，真实流程实测 resume。终端退出与宿主退出分别由 P5 和 P3 覆盖。原生审批在独立探针验证，工作流写入仍用限定样例审批。未验收真实模型、工作流跨会话审批或生产宿主。

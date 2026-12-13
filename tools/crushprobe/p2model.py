@@ -18,8 +18,8 @@ def implementation(project):
 
 
 def main():
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["jig"], ["crush"], ["deny"], ["cancel"]):
-        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY [jig|crush|deny|cancel]")
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["jig"], ["crush"], ["deny"], ["cancel"], ["tui"], ["tui-cancel"]):
+        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY [jig|crush|deny|cancel|tui|tui-cancel]")
     crush_bin = str(Path(sys.argv[1]).resolve())
     probe_bin = str(Path(sys.argv[2]).resolve())
 
@@ -71,7 +71,7 @@ def main():
                 nonlocal write_calls
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
                 node, prompt = request_node(body)
-                if fault in ("jig", "crush", "cancel") and node == "implement" and add_file.exists() and body.get("tools"):
+                if fault in ("jig", "crush", "cancel", "tui-cancel") and node == "implement" and add_file.exists() and body.get("tools"):
                     written.set()
                     release.wait(30)
                     return
@@ -201,6 +201,18 @@ def main():
             go_env = os.environ.copy()
             go_env["CRUSH_SOCKET"] = str(sock)
             go_env["JIG_PROBE_FAULT"] = fault or ""
+            if fault in ("tui", "tui-cancel"):
+                from lifecycle import exercise
+                exercise(project, crush_bin, crush_env, probe_bin, go_env, written, implementation, fault == "tui-cancel")
+                if fault == "tui-cancel":
+                    release.set()
+                    subprocess.run([probe_bin, "pending"], cwd=project, env=go_env, check=True, timeout=15)
+                    assert write_calls == 1 and "return a + b" in add_file.read_text()
+                    return
+                fault = None
+                commands = ()
+            else:
+                commands = ("start", "resume")
             if fault in ("deny", "cancel"):
                 with subprocess.Popen([probe_bin, "start"], cwd=project, env=go_env,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as jig:
@@ -253,7 +265,7 @@ def main():
                             jig.kill()
                         release.set()
                 return
-            for command in ("start", "resume"):
+            for command in commands:
                 result = subprocess.run(
                     [probe_bin, command],
                     cwd=project,
