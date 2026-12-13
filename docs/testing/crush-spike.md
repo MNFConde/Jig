@@ -28,3 +28,18 @@ Jig 持有流程状态、检查点、验证命令和恢复决策。Crush 原生�
 | P6 | 复跑、比较覆盖率并提交证据 | 说明各模块取舍及升级成本，缺失的真实验证单列 |
 
 优先原版。仅交互缺口且薄补丁达标时建议 fork。需要深改或恢复不安全时暂停迁移。
+
+## P1 原版联合验证
+
+Linux，Crush 46995314。上游运行 `go test -count=1 -v ./internal/server`，108 个顶层测试通过。用 `go build -o /绝对路径/crush .` 构建，在 Jig 实验分支运行 `python3 tools/crushprobe/probe.py /绝对路径/crush`。需要 Python 3.10+、curl 和 tmux。探针创建临时 HOME、项目、Unix socket 与本地模拟模型，启动原版服务和真实 TUI。仅使用测试文件，退出时清理。
+
+| 验证 | 实测 |
+| --- | --- |
+| HTTP 与原生终端共享 | POST 返回 202，终端显示输入与回答。终端反向发送后 HTTP 读到同一会话的消息 |
+| 工具及审批 | view 读回样例。终端按 Escape 拒绝 write，文件未创建。HTTP 回答 yes_no 后收到回复 |
+| 取消 | 模型请求已开始后取消，匹配会话和 run_id 的完成事件标记 cancelled |
+| 恢复 | SSE 重连后可读取已持久化回答。服务重启并重新打开工作区，17 条消息 ID 和顺序一致 |
+
+初始化必须显式传 `{"interactive":true}` 才能在本次配置下启用 question。模拟 Chat Completions 使用 openai-compat。运行标识位于 `run_complete.payload.payload`。一次观察中完成事件早于消息更新，拒绝写入也收到无正文且未标记取消的完成事件。适配器应核对持久消息和工具结果。
+
+本轮没有验证真实模型、终端手动回答提问、在途写入崩溃或工作流命令注册。上述探针是传输与交互验证，不能据此决定 fork。
