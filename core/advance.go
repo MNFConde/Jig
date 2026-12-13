@@ -55,6 +55,8 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 			}
 		}
 		agent = mockAgent(failed)
+	} else if s.external {
+		agent = journalAgent(attempt, agent)
 	} else if agent == nil {
 		agent, err = modeladapter.ForDefinition(ctx, definition.Model, state.WorkDir)
 		if err != nil {

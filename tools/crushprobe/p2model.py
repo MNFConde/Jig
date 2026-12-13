@@ -11,8 +11,8 @@ from pathlib import Path
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY")
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["jig"], ["crush"]):
+        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY [jig|crush]")
     crush_bin = str(Path(sys.argv[1]).resolve())
     probe_bin = str(Path(sys.argv[2]).resolve())
 
@@ -35,6 +35,9 @@ def main():
 
         state_lock = threading.Lock()
         write_calls = 0
+        fault = sys.argv[3] if len(sys.argv) == 4 else None
+        written = threading.Event()
+        release = threading.Event()
 
         def request_node(body):
             for message in reversed(body.get("messages", [])):
@@ -61,6 +64,10 @@ def main():
                 nonlocal write_calls
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
                 node, prompt = request_node(body)
+                if fault and node == "implement" and add_file.exists() and body.get("tools"):
+                    written.set()
+                    release.wait(30)
+                    return
                 tool_call = None
                 content = f"fixture response NODE={node or 'unknown'}"
                 if node == "split":
@@ -186,6 +193,31 @@ def main():
             # Preserve the caller's Go environment; add only the isolated socket.
             go_env = os.environ.copy()
             go_env["CRUSH_SOCKET"] = str(sock)
+            if fault:
+                with subprocess.Popen([probe_bin, "start"], cwd=project, env=go_env) as jig:
+                    try:
+                        if not written.wait(20):
+                            raise TimeoutError("no post-write model call")
+                        if fault == "jig":
+                            jig.kill()
+                        else:
+                            server.kill()
+                        if jig.wait(timeout=12) == 0:
+                            raise AssertionError("interrupted advance unexpectedly succeeded")
+                        subprocess.run([probe_bin, "pending"], cwd=project, env=go_env,
+                                       check=True, timeout=15)
+                        attempts = [json.loads(f.read_text().splitlines()[0])
+                                    for f in (project / ".runs").glob("*.jsonl")]
+                        if write_calls != 1 or sum(a["Node"] == "implement" for a in attempts) != 1:
+                            raise AssertionError("duplicate implementation")
+                        if "return a + b" not in add_file.read_text():
+                            raise AssertionError("write did not survive")
+                        print("post-write interruption verified:", fault)
+                    finally:
+                        if jig.poll() is None:
+                            jig.kill()
+                        release.set()
+                return
             for command in ("start", "resume"):
                 result = subprocess.run(
                     [probe_bin, command],

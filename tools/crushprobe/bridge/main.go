@@ -45,6 +45,8 @@ func run(ctx context.Context, args []string) error {
 	dbPath := filepath.Join(stateDir, databaseName)
 
 	switch args[0] {
+	case "pending":
+		return checkPending(ctx, stateDir, dbPath)
 	case "start":
 		return start(ctx, workDir, stateDir, dbPath)
 	case "resume":
@@ -74,7 +76,7 @@ func start(ctx context.Context, workDir, stateDir, dbPath string) error {
 		return fmt.Errorf("persist workflow config: %w", err)
 	}
 
-	service, err := core.OpenWithAgent(ctx, dbPath, crushAgent(""))
+	service, err := core.OpenWithExternalAgent(ctx, dbPath, crushAgent(""))
 	if err != nil {
 		return fmt.Errorf("open core to publish workflow: %w", err)
 	}
@@ -87,7 +89,7 @@ func start(ctx context.Context, workDir, stateDir, dbPath string) error {
 		return fmt.Errorf("close publisher: %w", closeErr)
 	}
 
-	service, err = core.OpenWithAgent(ctx, dbPath, crushAgent(""))
+	service, err = core.OpenWithExternalAgent(ctx, dbPath, crushAgent(""))
 	if err != nil {
 		return fmt.Errorf("open core to create session: %w", err)
 	}
@@ -104,7 +106,7 @@ func start(ctx context.Context, workDir, stateDir, dbPath string) error {
 	}
 
 	// Reopen after the ID exists so all model calls can be associated with it.
-	service, err = core.OpenWithAgent(ctx, dbPath, crushAgent(created.ID))
+	service, err = core.OpenWithExternalAgent(ctx, dbPath, crushAgent(created.ID))
 	if err != nil {
 		return fmt.Errorf("reopen core with session-bound agent: %w", err)
 	}
@@ -143,7 +145,7 @@ func resume(ctx context.Context, stateDir, dbPath string) error {
 	if id == "" {
 		return errors.New("saved session ID is empty")
 	}
-	service, err := core.OpenWithAgent(ctx, dbPath, crushAgent(id))
+	service, err := core.OpenWithExternalAgent(ctx, dbPath, crushAgent(id))
 	if err != nil {
 		return fmt.Errorf("open core with session-bound agent: %w", err)
 	}
@@ -205,7 +207,7 @@ func probeWorkflow() workflow.Definition {
 }
 
 func readEvents(ctx context.Context, dbPath, id string) ([]session.Event, error) {
-	service, err := core.OpenWithAgent(ctx, dbPath, crushAgent(id))
+	service, err := core.OpenWithExternalAgent(ctx, dbPath, crushAgent(id))
 	if err != nil {
 		return nil, fmt.Errorf("open core to read evidence: %w", err)
 	}

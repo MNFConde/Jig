@@ -60,7 +60,7 @@ func reserve(a attempt) (*os.File, error) {
 	if err := os.MkdirAll(".runs", 0700); err != nil {
 		return nil, err
 	}
-	key := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s", a.Jig, a.Step, a.Node)))
+	key := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s/%s", a.Jig, a.Step, a.Node, a.Run)))
 	f, err := os.OpenFile(fmt.Sprintf(".runs/%x.jsonl", key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reserve node, do not replay: %w", err)

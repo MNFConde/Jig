@@ -14,7 +14,12 @@ import (
 // Confirm records a caller-supplied result for an unresolved action. It does
 // not advance the workflow; the next resume consumes the stored result.
 func (s *Store) Confirm(ctx context.Context, id string, revision int64, key string, result []byte) (Session, error) {
-	if !json.Valid(result) || !validCommandResult(result) {
+	if strings.HasPrefix(key, "agent:") {
+		var text string
+		if json.Unmarshal(result, &text) != nil || strings.TrimSpace(text) == "" {
+			return Session{}, invalid("external agent confirmation requires a nonempty JSON string")
+		}
+	} else if !json.Valid(result) || !validCommandResult(result) {
 		return Session{}, invalid("result must be a valid CommandResult JSON object")
 	}
 	return s.recoverAction(ctx, id, revision, key, result, false)

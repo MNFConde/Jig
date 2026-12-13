@@ -15,7 +15,7 @@ import (
 	"jig/workflow"
 )
 
-func TestUnconfirmedRunCannotReplay(t *testing.T) {
+func TestRunEvidenceIsExclusive(t *testing.T) {
 	t.Chdir(t.TempDir())
 	first := attempt{Jig: "j", Node: "implement", Step: 1, Operation: "a", Run: "one"}
 	f, err := reserve(first)
@@ -24,11 +24,10 @@ func TestUnconfirmedRunCannotReplay(t *testing.T) {
 	}
 	f.Close()
 	first.Operation = "b"
-	first.Run = "two"
 	if _, err = reserve(first); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("replay: %v", err)
 	}
-	first.Step++
+	first.Run = "two"
 	next, err := reserve(first)
 	if err != nil {
 		t.Fatal(err)
