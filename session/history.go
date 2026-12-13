@@ -157,7 +157,11 @@ func (s *Store) Rewind(ctx context.Context, id string, expected int64, checkpoin
 		return Session{}, databaseError("save rewind checkpoint", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO action_journal(session_id,initial_checkpoint_id,action_key,result,has_result,retry_authorized)
-		SELECT session_id,?,action_key,result,has_result,retry_authorized FROM action_journal WHERE session_id=? AND initial_checkpoint_id=?`, newID, id, checkpointID); err != nil {
+		SELECT session_id,?,action_key,
+            CASE WHEN action_key GLOB 'agent:[1-9]*:*' THEN NULL ELSE result END,
+            CASE WHEN action_key GLOB 'agent:[1-9]*:*' THEN 0 ELSE has_result END,
+            retry_authorized
+        FROM action_journal WHERE session_id=? AND initial_checkpoint_id=?`, newID, id, checkpointID); err != nil {
 		return Session{}, databaseError("preserve rewound checkpoint actions", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)

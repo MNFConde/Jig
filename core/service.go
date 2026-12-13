@@ -20,6 +20,7 @@ import (
 type Service struct {
 	store        *session.Store
 	agent        workflow.Agent
+	external     bool
 	outputs      *outputHub
 	defaultMu    sync.RWMutex
 	defaultModel *workflow.ModelConfig
