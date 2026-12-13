@@ -107,7 +107,7 @@ func NewAgent(ctx context.Context, snapshot workflow.ModelConfig, workDir string
 func newChatModel(ctx context.Context, snapshot workflow.ModelConfig) (*openai.ChatModel, int, error) {
 	key := ""
 	if snapshot.APIKeyEnv != "" {
-		key = os.Getenv(snapshot.APIKeyEnv)
+		key, _ = LookupCredential(snapshot.BaseURL, snapshot.APIKeyEnv)
 		if key == "" {
 			return nil, 0, fmt.Errorf("model.api_key_env (bound workflow snapshot): credential environment variable %q is empty; set it in the Jig process environment and retry", snapshot.APIKeyEnv)
 		}
