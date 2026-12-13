@@ -1,4 +1,5 @@
 /bin/
+/tools/crush/__pycache__/
 /.pnpm-store/
 /web/node_modules/
 /web/dist/

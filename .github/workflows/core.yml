@@ -56,6 +56,12 @@ jobs:
       - name: Run full existing Linux Go checks
         if: runner.os == 'Linux'
         run: make check-go
+      - name: Check Crush integration tools
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s tools/crush
+          bash tools/crush/test-build.sh
+          bash tools/crush/test_upgrade.sh
       - name: Report statement and branch coverage
         if: runner.os == 'Linux'
         run: |
