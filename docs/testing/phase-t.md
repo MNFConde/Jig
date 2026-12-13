@@ -25,7 +25,7 @@ updated: 2026-12-13
 
 - `go test ./tui ./core ./cmd/jig` 检查组件、凭据、HTTP 与本地修订冲突、旧服务、编辑器子进程握手及失败路径。凭据库测试使用 go-keyring 的内存提供方，模型发现用本地模拟端点。
 - `python3 examples/phase9-pty-e2e.py --binary bin/jig` 在原生 PTY 或 ConPTY 上验证。Linux 需先构建 web/dist 并放在程序目录或其上一级。使用模拟 Key，检查输出、数据库及日志，禁止用真实凭据录制测试。
-- [阶段 8](phase8.md) 和 [阶段 9](phase9.md) 的人工复核继续独立跟踪。代理操作 PTY 不计为人工抽查。
+- [阶段 8](phase8.md) 和 [阶段 9](phase9.md) 的人工复核统一安排在阶段 16 切换前，与真实供应商验证一同跟踪。代理操作 PTY 不计为人工抽查。
 
 ## 2026-12-13 Linux 验收
 
@@ -84,7 +84,7 @@ done
 | T.16 输出和恢复 | `9/demo`、`TestObserverRetiresOutputOnceInEitherOrder`、`TestRefreshHTTPFailurePausesUntilStatus` | 三平台，核对请求次数与持久游标 |
 | 阶段 8 补验 | `8/offline` 和 `8/restart` 检查空目录启动、任务、暂停、重启、版本与凭据 | 终端三平台，真实服务范围见下文 |
 | 9.10 | `9/local`、`9/remote` 验证历史、工作流发布、断线和版本隔离，`9/editor` 验证关闭和草稿保留 | 终端三平台，网页编辑器仅 Linux 包含 |
-| 9.11 | 本文、用户手册、`make check`、覆盖率及视觉检查 | Linux 完整检查，三平台均需体验复核 |
+| 9.11 | 本文、用户手册、`make check`、覆盖率 | 文档与 Linux 检查已完成 |
 
 ### Linux 复验结果
 
@@ -101,7 +101,9 @@ done
 
 最终复跑通过 11 项 Python 单元测试、全部 12 个 Linux 候选包终端场景和隔离的原生凭据库测试。
 
-按完整提交查询 GitHub Actions 返回空列表，尚无该候选的运行链接。提交仅保存在本地。后续在[核心工作流](https://github.com/MNFConde/Jig/actions/workflows/core.yml)和[原生候选包工作流](https://github.com/MNFConde/Jig/actions/workflows/release-acceptance.yml)按同一 SHA 核对三个平台，再登记各运行链接。未运行真实供应商请求，未验证 Windows、macOS 的原生凭据库或终端结果。
+2026-12-14 复核 GitHub Actions，最近通过的同一提交为 `71916e9`，见[核心回归](https://github.com/MNFConde/Jig/actions/runs/49019967200)、[原生发布验收](https://github.com/MNFConde/Jig/actions/runs/49019967196)和[跨系统 TUI](https://github.com/MNFConde/Jig/actions/runs/49019967177)。该提交早于阶段 T，之后 TUI、终端验收脚本及两条原生工作流均有变更。
+
+按 `0dd2ba4` 完整提交查询 GitHub Actions 返回空列表，尚无该候选的运行链接。提交仅保存在本地。后续在[核心工作流](https://github.com/MNFConde/Jig/actions/workflows/core.yml)和[原生候选包工作流](https://github.com/MNFConde/Jig/actions/workflows/release-acceptance.yml)按同一 SHA 核对三个平台，再登记各运行链接。未运行真实供应商请求，未验证 Windows、macOS 的原生凭据库或终端结果。
 
 ### 复跑与证据
 
