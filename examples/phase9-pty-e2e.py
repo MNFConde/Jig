@@ -21,6 +21,34 @@ phase5 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phase5)
 
 
+class TrackedTerminal:
+    """Keep action descriptions, never keystrokes or raw clipboard contents."""
+
+    def __init__(self, *args, **kwargs):
+        self.terminal = phase5.Terminal(*args, **kwargs)
+        self.steps = []
+
+    def __getattr__(self, name):
+        return getattr(self.terminal, name)
+
+    def drain(self, until, timeout, description, since=0):
+        self.steps.append(description)
+        try:
+            self.terminal.drain(until, timeout, description, since)
+        except RuntimeError:
+            raise RuntimeError(f"terminal wait failed at {description}") from None
+
+    def close(self):
+        if sys.exc_info()[0] is not None:
+            # Only retain layout and fixed UI labels in the failure record.
+            frame = self.screen.text()
+            labels = re.findall(r"模型配置|会话|工作流|导航|设置|帮助|命令面板|超时|失败|暂停|核对", frame)
+            layout = re.sub(r"[^\s│─┌┐└┘▶›]", "·", frame)
+            print(json.dumps({"steps": self.steps, "labels": labels, "layout": layout},
+                             ensure_ascii=False), file=sys.stderr)
+        self.terminal.close()
+
+
 def clean_env():
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("JIG_")}
     env["TERM"] = "xterm-256color"
@@ -117,7 +145,7 @@ def wait_new_session(db, previous_id, timeout=15, terminal=None):
             terminal.drain("__phase9_unreachable__", 0.5, "collect new-session diagnostics")
         except RuntimeError:
             pass
-        details = f"; screen={terminal.screen.text()[-1800:]}; terminal={terminal.text()[-2500:]}"
+        details = f"; completed waits={len(terminal.steps)}"
     raise RuntimeError(f"a new session was not persisted within {timeout} seconds{details}")
 
 
@@ -166,6 +194,62 @@ def assert_dialogue_waits(terminal, binary, db, session_id):
         raise RuntimeError("resolved clarification remained active")
 
 
+def masked_setup_acceptance(binary, root):
+    # Use only synthetic data. A failed assertion must never print a real key.
+    marker = "test-only-stage-t"
+    class Discovery(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer " + marker:
+                self.send_error(401)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"selected-stage-t"}]}')
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Discovery) as discovery:
+        thread = threading.Thread(target=discovery.serve_forever, daemon=True)
+        thread.start()
+        db = root / "stage-t.db"
+        env = clean_env()
+        set_log_directory(env, root / "stage-t-logs")
+        terminal = TrackedTerminal([str(binary), "--db", str(db), "tui"], env, str(root))
+        try:
+            terminal.drain("d 离线演示", 15, "first use")
+            terminal.send("r")
+            terminal.drain("模型名", 10, "enter model")
+            terminal.send("manual\r")
+            terminal.drain("OpenAI 兼容服务地址", 10, "enter endpoint")
+            terminal.send(f"http://127.0.0.1:{discovery.server_port}/v1\r")
+            terminal.drain("Ctrl+K", 10, "choose credential mode")
+            terminal.send("\x0b")
+            terminal.drain("选择凭据来源", 10, "credential options")
+            terminal.send("1")
+            terminal.drain("Key 输入（掩码）", 10, "masked input")
+            terminal.send(marker)
+            terminal.drain("*****", 10, "masked display")
+            terminal.send("\r")
+            terminal.drain("超时毫秒", 10, "temporary key staged")
+            terminal.send("\x14")
+            terminal.drain("selected-stage-t", 10, "authenticated discovery")
+            terminal.send("\r")
+            terminal.drain("已选择模型", 10, "model selected")
+            terminal.send("\r")
+            terminal.drain("交互 TUI · 首页", 15, "model ready")
+            terminal.drain("selected-stage-t", 10, "bound selected model")
+            terminal.assert_absent(marker, "credential in terminal")
+        finally:
+            terminal.close()
+            discovery.shutdown()
+            thread.join(timeout=3)
+        for path in [*root.glob("stage-t.db*"), *(root / "stage-t-logs").glob("*.log")]:
+            if path.is_file() and marker.encode() in path.read_bytes():
+                raise RuntimeError("credential in database or log")
+    print("Stage T PTY: masked temporary key, model discovery, snapshot and log isolation passed")
+
+
 def first_start_acceptance(binary, root, model_url):
     db = root / "stage9-first-start.db"
     work = root / "stage9-first-start-work"
@@ -173,7 +257,7 @@ def first_start_acceptance(binary, root, model_url):
     env = clean_env()
     # Keep the model name compact and distinct for narrow terminal diagnostics.
     env.update(JIG_MODEL="p9-first", JIG_MODEL_BASE_URL=model_url)
-    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("ready", 20, "first-start session ready")
         terminal.send("/settings refresh\r")
@@ -208,7 +292,7 @@ def first_start_acceptance(binary, root, model_url):
     finally:
         terminal.close()
 
-    reopened = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", session_id], env, str(work))
+    reopened = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", session_id], env, str(work))
     try:
         reopened.drain(f"会话 {session_id}  ·  paused", 15, "first-start session restart")
         reopened.drain("阶段九首次启动中文任务", 8, "history after process restart")
@@ -225,7 +309,7 @@ def demo_to_model_acceptance(binary, root, model_url):
     work.mkdir()
     env = clean_env()
     set_log_directory(env, root / "demo-switch-logs")
-    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("d 离线演示", 15, "startup demo choice")
         terminal.send("d")
@@ -293,7 +377,7 @@ def mock_demo_acceptance(binary, root):
     work.mkdir()
     env = clean_env()
     calls = phase5.ModelHandler.request_count
-    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("d 离线演示", 15, "demo selection")
         terminal.send("d")
@@ -337,7 +421,7 @@ def mock_demo_acceptance(binary, root):
         terminal.drain("可恢复操作：retry", 15, "simulated failure recovery")
     finally:
         terminal.close()
-    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", demo_id], env, str(work))
+    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", demo_id], env, str(work))
     try:
         terminal.drain("模拟演示", 15, "reopened simulated session")
         terminal.drain("可恢复操作：retry", 15, "reopened failure recovery")
@@ -377,7 +461,7 @@ def local_acceptance(binary, root, model_url):
     env.update(JIG_MODEL="jig-phase9-e2e", JIG_MODEL_BASE_URL=model_url)
     log_dir = root / "local-tui-logs"
     set_log_directory(env, log_dir)
-    terminal = phase5.Terminal(
+    terminal = TrackedTerminal(
         [str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", old["session_id"]],
         env,
         str(work),
@@ -513,7 +597,7 @@ def remote_acceptance(binary, root, model_url):
     env = clean_env()
     log_dir = root / "remote-tui-logs"
     set_log_directory(env, log_dir)
-    terminal = phase5.Terminal(
+    terminal = TrackedTerminal(
         [str(binary), "--db", str(root / "client-must-not-be-used.db"), "tui", "--server", f"http://127.0.0.1:{proxy_port}", "--workdir", str(client_work), "--session", old["session_id"]],
         env,
         str(root),
@@ -614,7 +698,7 @@ def editor_close_acceptance(binary, root, model_url):
 
     draft_path = root / "stage9-editor-draft.json"
     write_workflow(draft_path, workflow(model_url, "Unsaved TUI prompt."))
-    terminal = phase5.Terminal(
+    terminal = TrackedTerminal(
         [str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", old["session_id"]],
         env,
         str(Path(binary).parent),
@@ -693,6 +777,7 @@ def main(binary):
         with tempfile.TemporaryDirectory(prefix="jig-stage9-pty-") as temporary:
             root = Path(temporary)
             model_url = f"http://127.0.0.1:{model_port}/v1"
+            masked_setup_acceptance(binary, root)
             first_start_acceptance(binary, root, model_url)
             mock_demo_acceptance(binary, root)
             demo_to_model_acceptance(binary, root, model_url)

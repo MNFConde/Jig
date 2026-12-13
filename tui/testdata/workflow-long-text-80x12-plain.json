@@ -1,0 +1,14 @@
+[
+  "Jig · 交互 TUI · 工作流",
+  "会话 session-zh-2048 · paused · revision 7",
+  "已暂停 · 按 Enter 继续 · 工作流草稿有未保存修改",
+  "导航  [1] 会话  › [2] 工作流  [3] 设置",
+  "活跃版本：workflow-cjk-v2",
+  "会话绑定：session- · workflow-cjk-v2 · 草稿：当前工作流草稿文件名称很长 draft-w…",
+  "/workflow editor · /workflow load PATH",
+  "/workflow set model.FIELD JSON_VALUE / nodes.ID.prompt",
+  "/workflow validate · /workflow publish",
+  "当前步骤暂停，等待明确继续。                                                  ",
+  "\u003e 请继续核对这些结果 ",
+  "Tab 导航 · ↑↓ 选择 · Enter 打开 · F1 帮助 · Ctrl+P 命令 · Esc 返回 · Ctrl+C 退出"
+]
