@@ -22,6 +22,10 @@ var navigationPages = []page{pageSessions, pageWorkflow, pageSettings}
 
 func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if msg.Type == tea.KeyCtrlC || (msg.Type == tea.KeyRunes && string(msg.Runes) == "\x03") {
+		if m.runtimeModelSetup != nil {
+			m.runtimeModelSetup.cancel()
+			m.runtimeModelSetup = nil
+		}
 		if m.workflowDraftDirty && !m.exitPending {
 			m.exitPending = true
 			m.status = "工作流草稿有未保存修改；用 /workflow save PATH 保存或 /workflow discard 丢弃，再按 Ctrl+C 确认退出。"
@@ -38,7 +42,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if form.done {
 			return nil
 		}
-		if msg.Type == tea.KeyEsc {
+		if msg.Type == tea.KeyEsc && !form.modelLoading && !form.modelPicker && !form.credentialChoice && form.credentialInput == "" {
+			form.cancel()
 			m.runtimeModelSetup = nil
 			m.status = "已取消模型配置"
 			return m.modalInput.Focus()

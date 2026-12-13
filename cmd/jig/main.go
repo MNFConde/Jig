@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -277,36 +276,7 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 }
 
 func validateSetupModel(fields map[string]string) (*core.DefaultModelConfig, error) {
-	explicit := map[string]string{"db": "setup.db", "model": fields["model"], "model-base-url": fields["model-base-url"]}
-	keyEnv := fields["api-key-env"]
-	if keyEnv != "" {
-		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(keyEnv) {
-			return nil, errors.New("api-key-env: must name an environment variable")
-		}
-		explicit["api-key-env"] = "JIG_SETUP_CREDENTIAL_REFERENCE"
-	}
-	if fields["model-timeout-ms"] != "" {
-		explicit["model-timeout-ms"] = fields["model-timeout-ms"]
-	}
-	lookup := func(name string) (string, bool) {
-		if name == "JIG_SETUP_CREDENTIAL_REFERENCE" {
-			return os.LookupEnv(keyEnv)
-		}
-		switch name {
-		case "JIG_DB", "JIG_WORKDIR", "JIG_MODEL", "JIG_MODEL_BASE_URL", "JIG_API_KEY_ENV", "JIG_MODEL_TIMEOUT_MS", "JIG_LISTEN", "JIG_SERVER":
-			return "", false
-		}
-		return os.LookupEnv(name)
-	}
-	cfg, err := config.Resolve(explicit, lookup, nil, false)
-	if err != nil {
-		return nil, errors.New(strings.ReplaceAll(err.Error(), "JIG_SETUP_CREDENTIAL_REFERENCE", keyEnv))
-	}
-	timeout, err := strconv.Atoi(cfg.Values["model-timeout-ms"].Value)
-	if err != nil {
-		return nil, err
-	}
-	return &core.DefaultModelConfig{Model: cfg.Values["model"].Value, BaseURL: cfg.Values["model-base-url"].Value, APIKeyEnv: keyEnv, TimeoutMS: timeout}, nil
+	return core.ValidateLocalModel(fields)
 }
 
 func validateRuntimeModelSetting(model *core.DefaultModelConfig) (*core.DefaultModelConfig, error) {
@@ -321,7 +291,7 @@ func validateRuntimeModelSetting(model *core.DefaultModelConfig) (*core.DefaultM
 	}
 	validated, err := validateSetupModel(fields)
 	if err != nil {
-		return nil, fmt.Errorf("运行模型设置无效：%w", err)
+		return nil, fmt.Errorf("运行模型设置无效：\n%w", err)
 	}
 	return validated, nil
 }

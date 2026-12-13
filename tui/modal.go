@@ -97,19 +97,9 @@ func (m *model) modalView(background string) string {
 	if m.page == pageHelp {
 		content = m.pageContent()
 	}
-	if m.runtimeModelSetup != nil {
-		form := m.runtimeModelSetup
+	if form := m.runtimeModelSetup; form != nil {
 		title = "Jig · 模型配置"
-		content = []string{"只填写凭据环境变量名"}
-		if form.diagnostic != "" {
-			content = append(content, form.diagnostic)
-		}
-		if form.done {
-			content = append(content, "正在校验并保存模型设置…")
-		} else {
-			content = append(content, setupLabels[form.step-1], form.input.View())
-		}
-		footer = "Esc 取消 · Enter 继续 · Shift+Tab 上一项"
+		content, footer = form.dialogLines(innerWidth, max(1, height-5))
 	}
 	var wrapped []string
 	for _, line := range content {
@@ -121,12 +111,12 @@ func (m *model) modalView(background string) string {
 	}
 	available := max(1, height-reserved-2)
 	if len(wrapped) > available {
-		if m.runtimeModelSetup != nil {
-			m.modalScroll = len(wrapped) - available
+		if m.runtimeModelSetup != nil || m.page == pagePalette {
+			wrapped = wrapped[len(wrapped)-available:]
 		} else {
 			m.modalScroll = min(m.modalScroll, len(wrapped)-available)
+			wrapped = wrapped[m.modalScroll : m.modalScroll+available]
 		}
-		wrapped = wrapped[m.modalScroll : m.modalScroll+available]
 	}
 	lines := []string{"┌" + strings.Repeat("─", max(0, boxWidth-2)) + "┐"}
 	line := func(value string) string {

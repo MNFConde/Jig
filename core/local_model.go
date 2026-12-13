@@ -48,7 +48,7 @@ func ValidateLocalModel(fields map[string]string) (*workflow.ModelConfig, error)
 			if strings.HasPrefix(ref, "JIG_LOCAL_KEY_") {
 				return nil, errors.New("本地凭据不可用，请重新输入或检查系统凭据库")
 			}
-			return nil, fmt.Errorf("credential environment variable %s is missing or empty", ref)
+			return nil, fmt.Errorf("credential: %s is missing or empty", ref)
 		}
 	}
 	return model, nil

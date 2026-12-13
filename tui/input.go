@@ -32,14 +32,17 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	}
 	fields := strings.Fields(text)
-	if m.handleModelChoice(fields) {
-		return nil
-	}
 	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
+		if m.handleModelChoice(fields) {
+			return nil
+		}
 		return m.sendInput(text, "auto")
 	}
 	for _, entry := range builtins.commands {
 		if entry.name == fields[0] {
+			if entry.requiresModelChoice && m.handleModelChoice(fields) {
+				return nil
+			}
 			return entry.run(m, text, fields)
 		}
 	}
@@ -52,10 +55,7 @@ func (m *model) handleModelChoice(fields []string) bool {
 	if len(fields) > 0 {
 		command = fields[0]
 	}
-	switch command {
-	case "/latest", "/help", "/sessions", "/switch", "/open", "/new", "/find", "/history", "/workflow", "/settings", "/status":
-		return false
-	case "/model":
+	if command == "/model" {
 		if m.newSession && m.demoAllowed && m.definition.Model != nil {
 			m.modelAllowed = true
 			m.status = "已确认使用工作流绑定的模型"

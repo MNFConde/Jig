@@ -80,17 +80,8 @@ func Run(ctx context.Context, backend Backend, workDir, sessionID string) error 
 func RunWithOptions(ctx context.Context, backend Backend, workDir, sessionID string, options RunOptions) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	input := textinput.New()
-	input.Placeholder = "输入问题或任务 · /task 明确提交任务"
-	input.Prompt = "> "
-	input.CharLimit = 12000
-	input.Focus()
-	m := model{ctx: runCtx, backend: backend, editorOptions: options, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
-	m.newSession = sessionID == ""
-	m.preferOfflineDemo = options.PreferOfflineDemo
-	m.demoAllowed = m.preferOfflineDemo
-	m.requireModelChoice = options.RequireModelChoice
-	program := tea.NewProgram(&m, tea.WithContext(runCtx), tea.WithAltScreen())
+	m := newSessionModel(runCtx, backend, workDir, sessionID, options)
+	program := tea.NewProgram(m, tea.WithContext(runCtx), tea.WithAltScreen())
 	_, err := program.Run()
 	if err != nil {
 		return fmt.Errorf("run TUI: %w", err)
@@ -129,6 +120,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleSessions(msg)
 	case runtimeSettingsMsg:
 		return m, m.handleRuntimeSettings(msg)
+	case setupModelsMsg:
+		if form := m.runtimeModelSetup; form != nil && !form.done {
+			return m, form.applyModelListResult(msg)
+		}
+		return m, nil
 	case failureMsg:
 		return m, m.finishFailure(msg)
 	case streamMsg:
@@ -178,4 +174,18 @@ func hasRecovery(options []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func newSessionModel(runCtx context.Context, backend Backend, workDir, sessionID string, options RunOptions) *model {
+	input := textinput.New()
+	input.Placeholder = "输入问题或任务 · /task 明确提交任务"
+	input.Prompt = "> "
+	input.CharLimit = 12000
+	input.Focus()
+	m := model{ctx: runCtx, backend: backend, editorOptions: options, workDir: workDir, initialID: sessionID, input: input, loading: true, status: "正在读取会话…"}
+	m.newSession = sessionID == ""
+	m.preferOfflineDemo = options.PreferOfflineDemo
+	m.demoAllowed = m.preferOfflineDemo
+	m.requireModelChoice = options.RequireModelChoice
+	return &m
 }

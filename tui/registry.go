@@ -9,8 +9,9 @@ import (
 )
 
 type commandEntry struct {
-	name, label string
-	run         func(*model, string, []string) tea.Cmd
+	requiresModelChoice bool
+	name, label         string
+	run                 func(*model, string, []string) tea.Cmd
 }
 
 type pageEntry struct {
@@ -55,39 +56,39 @@ func init() {
 		{pageHelp, "帮助", tea.KeyF1},
 		{pagePalette, "命令面板", tea.KeyCtrlP},
 	}, []commandEntry{
-		{"/run", "运行", simpleAction((*model).advanceSession)},
-		{"/continue", "继续", simpleAction((*model).advanceSession)},
-		{"/task", "提交任务", (*model).submitTask},
-		{"/add", "追加任务", (*model).submitTask},
-		{"/new", "新建会话", simpleAction((*model).createSession)},
-		{"/switch", "切换会话", fieldAction((*model).switchSession)},
-		{"/open", "打开会话", fieldAction((*model).switchSession)},
-		{"/retry", "重试", fieldAction((*model).retryAction)},
-		{"/confirm", "确认结果", (*model).confirmAction},
-		{"/sessions", "会话列表", fieldAction((*model).browseSessions)},
-		{"/find", "搜索会话", func(m *model, text string, fields []string) tea.Cmd {
+		{true, "/run", "运行", simpleAction((*model).advanceSession)},
+		{true, "/continue", "继续", simpleAction((*model).advanceSession)},
+		{true, "/task", "提交任务", (*model).submitTask},
+		{true, "/add", "追加任务", (*model).submitTask},
+		{false, "/new", "新建会话", simpleAction((*model).createSession)},
+		{false, "/switch", "切换会话", fieldAction((*model).switchSession)},
+		{false, "/open", "打开会话", fieldAction((*model).switchSession)},
+		{true, "/retry", "重试", fieldAction((*model).retryAction)},
+		{true, "/confirm", "确认结果", (*model).confirmAction},
+		{false, "/sessions", "会话列表", fieldAction((*model).browseSessions)},
+		{false, "/find", "搜索会话", func(m *model, text string, fields []string) tea.Cmd {
 			return m.loadSessions("find", strings.TrimSpace(strings.TrimPrefix(text, fields[0])))
 		}},
-		{"/workflow", "工作流", (*model).submitWorkflow},
-		{"/settings", "设置", func(m *model, text string, _ []string) tea.Cmd { return m.submitSettings(text) }},
-		{"/history", "刷新历史", simpleAction(func(m *model) tea.Cmd {
+		{false, "/workflow", "工作流", (*model).submitWorkflow},
+		{false, "/settings", "设置", func(m *model, text string, _ []string) tea.Cmd { return m.submitSettings(text) }},
+		{false, "/history", "刷新历史", simpleAction(func(m *model) tea.Cmd {
 			if m.state.ID == "" {
 				m.status = "当前没有可刷新的会话历史"
 				return nil
 			}
 			return m.openSession(m.state.ID)
 		})},
-		{"/status", "核对状态", fieldAction((*model).checkStatus)},
-		{"/failure", "失败诊断", simpleAction(func(m *model) tea.Cmd {
+		{false, "/status", "核对状态", fieldAction((*model).checkStatus)},
+		{true, "/failure", "失败诊断", simpleAction(func(m *model) tea.Cmd {
 			if m.requireRefresh {
 				return m.refresh()
 			}
 			return m.failure()
 		})},
-		{"/help", "帮助", simpleAction(func(m *model) tea.Cmd { m.showHelp(); return nil })},
-		{"/demo", "离线演示", modelChoice},
-		{"/model", "确认模型", modelChoice},
-		{"/latest", "定位最新消息", simpleAction(func(m *model) tea.Cmd { m.viewport.GotoBottom(); return nil })},
+		{false, "/help", "帮助", simpleAction(func(m *model) tea.Cmd { m.showHelp(); return nil })},
+		{false, "/demo", "离线演示", modelChoice},
+		{false, "/model", "确认模型", modelChoice},
+		{false, "/latest", "定位最新消息", simpleAction(func(m *model) tea.Cmd { m.viewport.GotoBottom(); return nil })},
 	})
 }
 

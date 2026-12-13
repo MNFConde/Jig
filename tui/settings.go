@@ -91,6 +91,9 @@ func (m *model) openRuntimeModelSetup() tea.Cmd {
 	}
 	form := newSetupModel(fields, "", runtimeSetupModel)
 	form.inSession = true
+	if m.ctx != nil {
+		form.ctx = m.ctx
+	}
 	form.showField(1)
 	form.input.Width = max(1, m.width-4)
 	m.runtimeModelSetup = form
