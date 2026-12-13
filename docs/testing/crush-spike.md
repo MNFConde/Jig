@@ -43,3 +43,24 @@ Linux，Crush 46995314。上游运行 `go test -count=1 -v ./internal/server`，
 初始化必须显式传 `{"interactive":true}` 才能在本次配置下启用 question。模拟 Chat Completions 使用 openai-compat。运行标识位于 `run_complete.payload.payload`。一次观察中完成事件早于消息更新，拒绝写入也收到无正文且未标记取消的完成事件。适配器应核对持久消息和工具结果。
 
 本轮没有验证真实模型、终端手动回答提问、在途写入崩溃或工作流命令注册。上述探针是传输与交互验证，不能据此决定 fork。
+
+## P2 隔离实验约束
+
+探针只在临时样例项目运行，不注册生产命令。每个节点调用独占一个 Crush 会话，提示携带步骤、上下文与测试结果。按 Jig 会话、步骤和节点独占创建运行记录，记录操作 ID、尝试 ID、上游会话和工作区。提交前落盘，断流或完成证据不全时保留未确认记录，禁止同一节点再次提交。实验不支持回退和人工解除，正式恢复状态映射留待 P3。
+
+测试夹具代替人工仅同意第一步 implement 在空白样例写入约定的 add.go，路径、内容及会话均须匹配。其他权限不批准。此例外仅供固定本地模拟服务。要求 Jig 自行执行 Go 测试，首次推进暂停，换进程继续，最终完成且写入仅一次。
+
+### P2 实测结果
+
+在 Jig 实验工作树中使用 Go 1.27.4、Python 3 和 P1 的原版二进制复跑。
+
+```sh
+go test ./tools/crushprobe/bridge
+go vet ./tools/crushprobe/bridge
+go build -o tmp/p2bridge ./tools/crushprobe/bridge
+python3 tools/crushprobe/p2model.py tmp/crush tmp/p2bridge
+```
+
+以上均通过。模型为本地脚本，Crush 服务、write 工具、Jig 核心和 Go 测试实际执行。初次推进执行计划、拆分、实现、测试、审查及总结，revision 2 暂停。独立进程从同一数据库继续第二步，最终完成，共 17 条事件。两次 go test ./... 均成功，第二次命中缓存。10 个节点调用对应 10 个独立上游会话和运行标识，分属两次推进。模型仅发出一次写入，最终文件逐字匹配。审查与总结仅验证流程，未评估模型质量。
+
+联调时误按相对路径校验审批，原版实际传入绝对路径，回调报错后核心仍为 ready。现已按样例绝对路径精确核对。独占记录能阻止相同节点重复提交，仍未把未知结果映射到核心 pending_confirmation。P3 需先回归此缺口，再验证写后中断。样例授权逻辑不适用于真实项目。
