@@ -120,6 +120,16 @@ func (r registry) matches(query string, backend Backend) []commandEntry {
 	return result
 }
 
+func (r registry) shortcutHint(id page, gap, label string) string {
+	for _, entry := range r.pages {
+		if entry.id == id && entry.shortcut != 0 {
+			key := strings.ToUpper(entry.shortcut.String())
+			return " · " + strings.Replace(key, "CTRL+", "Ctrl+", 1) + gap + label
+		}
+	}
+	return ""
+}
+
 func (r registry) title(id page) string {
 	for _, p := range r.pages {
 		if id == p.id {

@@ -60,6 +60,7 @@ def main(binary):
         if not db.is_file():
             raise RuntimeError("default database was not created beside executable")
         print("PASS missing credential, explicit offline onboarding, default database, direct task")
+        print("PASS:offline")
 
         model_port = phase5.free_port()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", model_port), phase5.ModelHandler)
@@ -105,6 +106,7 @@ def main(binary):
             location = f"database artifact {leaked_artifact.name}" if leaked_artifact is not None else "terminal"
             raise RuntimeError(f"credential leaked into {location}")
         print("PASS environment model, direct task, pause, process restart, resume, credential protection")
+        print("PASS:restart")
 
 
 if __name__ == "__main__":

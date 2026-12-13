@@ -78,12 +78,18 @@ jobs:
       - name: Extract the actual candidate for terminal tests
         run: python -c "import shutil; shutil.unpack_archive('dist/${{ matrix.archive }}', 'candidate-install')"
       - name: Exercise the installed TUI in a native terminal
-        timeout-minutes: 10
+        timeout-minutes: 17
         run: |
-          python -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py
-          python examples/phase5-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
-          python examples/phase8-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
-          python examples/phase9-pty-e2e.py --binary "candidate-install/${{ matrix.executable }}"
+          python -m unittest examples/test_phase5_vt.py examples/test_phase5_conpty.py examples/test_terminal_gate.py
+          python examples/terminal_gate.py --binary "candidate-install/${{ matrix.executable }}" --reports terminal-reports
+      - name: Preserve masked terminal evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: terminal-${{ matrix.platform }}-${{ matrix.arch }}
+          path: terminal-reports/*.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Recover a phase 2 session with the installed Linux package
         if: runner.os == 'Linux'
         run: |

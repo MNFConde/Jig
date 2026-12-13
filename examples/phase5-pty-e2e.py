@@ -545,10 +545,45 @@ class WindowsConPTY:
 
 
 class Terminal:
-    def __new__(cls, argv, env, cwd, rows=40, columns=140):
-        if os.name == "nt":
-            return WindowsConPTY(argv, env, cwd, rows, columns)
-        return UnixPTY(argv, env, cwd, rows, columns)
+    """Record static wait descriptions and masked layout, never input or expected values."""
+
+    def __init__(self, argv, env, cwd, rows=40, columns=140):
+        adapter = WindowsConPTY if os.name == "nt" else UnixPTY
+        self.terminal = adapter(argv, env, cwd, rows, columns)
+        self.steps = []
+
+    def __getattr__(self, name):
+        return getattr(self.terminal, name)
+
+    def checkpoint(self):
+        frame = self.screen.text()
+        record = json.dumps({
+            "steps": self.steps,
+            "labels": re.findall(r"模型配置|会话|工作流|导航|设置|帮助|命令面板|超时|失败|暂停|核对", frame),
+            "layout": re.sub(r"[^\s│─┌┐└┘▶›]", "·", frame),
+        }, ensure_ascii=False)
+        path = os.environ.get("JIG_PTY_TRACE")
+        if path:
+            with open(path + ".tmp", "w", encoding="utf-8") as out:
+                out.write(record)
+            os.replace(path + ".tmp", path)
+        return record
+
+    def drain(self, until, timeout, description, since=0):
+        self.steps.append(description)
+        self.checkpoint()
+        try:
+            self.terminal.drain(until, timeout, description, since)
+        except RuntimeError:
+            raise RuntimeError(f"terminal wait failed at {description}") from None
+
+    def close(self):
+        try:
+            record = self.checkpoint()
+            if sys.exc_info()[0] is not None:
+                print(record, file=sys.stderr)
+        finally:
+            self.terminal.close()
 
 
 def windows_conpty_diagnostics(binary, cwd):
@@ -681,6 +716,7 @@ def local_tui_acceptance(binary, db, workflow_path, model_url, root):
     if state["workflow_version"] != other["workflow_version"]:
         raise RuntimeError("sessions unexpectedly bound to different workflow versions")
     print(f"local PTY: input, live multi-fragment output, read-only graph, session switch, paused/resume/completed verified ({first['session_id']})")
+    print("PASS:local")
 
 
 def remote_tui_acceptance(binary, db, workflow_path, model_url, root):
@@ -736,6 +772,7 @@ def remote_tui_acceptance(binary, db, workflow_path, model_url, root):
         if marker not in rendered:
             raise RuntimeError(f"committed events missing completed model response {marker!r}")
     print(f"HTTP PTY: transient frame dropped, cursor {Proxy.stream_after_values[0]} reconnected, durable state {state['status']}/revision {state['revision']} verified ({session['session_id']})")
+    print("PASS:reconnect")
 
 
 def failure_retry_acceptance(binary, db, workflow_path, model_url, root):
@@ -763,6 +800,7 @@ def failure_retry_acceptance(binary, db, workflow_path, model_url, root):
     if state.get("status") != "completed":
         raise RuntimeError(f"explicit retry did not complete the workflow: {state}")
     print(f"local PTY: injected model failure, recovery query and explicit /retry verified ({session['session_id']})")
+    print("PASS:retry")
 
 
 def main(binary=None):

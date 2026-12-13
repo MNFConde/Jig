@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -151,5 +152,62 @@ func TestRemovingLatestOnlyChangesRegistration(t *testing.T) {
 	h.press(tea.KeyEsc)
 	if cmd := m.submit("/run"); cmd == nil {
 		t.Fatal("unrelated command stopped working")
+	}
+}
+
+func TestFooterTracksRegisteredShortcuts(t *testing.T) {
+	previous := builtins
+	t.Cleanup(func() { builtins = previous })
+	for _, key := range []tea.KeyType{0, tea.KeyCtrlG} {
+		pages := append([]pageEntry(nil), previous.pages...)
+		for i := range pages {
+			if pages[i].id == pagePalette {
+				if key == 0 {
+					pages = append(pages[:i], pages[i+1:]...)
+					break
+				}
+				pages[i].shortcut = key
+			}
+		}
+		builtins = newRegistry(pages, previous.commands)
+		for _, width := range []int{50, 120} {
+			m := newSettingsComponentModel(&testBackend{})
+			m.width = width
+			hint := m.footerHint()
+			m.page = pageHome
+			h := newComponentHarness(t, m)
+			h.press(tea.KeyCtrlP)
+			if m.page == pagePalette {
+				t.Fatal("old shortcut still opens palette")
+			}
+			if key != 0 {
+				h.press(key)
+				if m.page != pagePalette {
+					t.Fatal("replacement shortcut did not open palette")
+				}
+			}
+			if strings.Contains(hint, "Ctrl+P") || !strings.Contains(hint, "F1") || strings.Contains(hint, "Ctrl+G") != (key != 0) {
+				t.Errorf("width=%d shortcut=%v: %s", width, key, hint)
+			}
+		}
+	}
+}
+
+func TestDoubleEnterWhilePausedIssuesOneWrite(t *testing.T) {
+	b := &testBackend{}
+	m := newSettingsComponentModel(b)
+	m.state.Status, m.state.Revision = "paused", 7
+	h := newComponentHarness(t, m)
+	first := h.press(tea.KeyEnter)
+	if first == nil || h.press(tea.KeyEnter) != nil {
+		t.Fatal("two Enter presses must issue exactly one resume")
+	}
+	result := first().(actionMsg)
+	if b.advancedRevision != 7 || b.advancedID != m.state.ID {
+		t.Fatal("resume lost ownership of the paused revision")
+	}
+	h.deliverAfter(time.Second, result)
+	if m.state.Revision != 8 {
+		t.Fatal("resume did not apply the confirmed revision")
 	}
 }

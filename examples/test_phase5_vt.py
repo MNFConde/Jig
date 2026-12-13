@@ -68,3 +68,28 @@ class TerminalOutputBoundaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerminalTraceTest(unittest.TestCase):
+    def test_wait_failure_masks_expected_text_input_and_screen(self):
+        import json
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "trace.json"
+            adapter = "WindowsConPTY" if os.name == "nt" else "UnixPTY"
+            with patch.object(phase5, adapter) as factory, patch.dict(os.environ, {"JIG_PTY_TRACE": str(path)}):
+                terminal = phase5.Terminal([], {}, directory)
+                factory.return_value.screen.text.return_value = "模型配置 │ secret-on-screen"
+                factory.return_value.drain.side_effect = RuntimeError("private-output")
+                terminal.send("private-input")
+                with self.assertRaisesRegex(RuntimeError, "wait failed") as error:
+                    terminal.drain("private-value", 1, "credential prompt")
+                terminal.close()
+                raw = path.read_text(encoding="utf-8")
+                for secret in ("secret-on-screen", "private-output", "private-input", "private-value"):
+                    self.assertNotIn(secret, raw + str(error.exception))
+                record = json.loads(raw)
+                self.assertEqual(record["steps"], ["credential prompt"])
+                self.assertIn("模型配置", record["labels"])
+                self.assertIn("│", record["layout"])

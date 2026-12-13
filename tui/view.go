@@ -215,7 +215,7 @@ func (m *model) pageContent() []string {
 			}, catalog...)
 		}
 		return append([]string{
-			"Tab 导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回 · F1帮助。",
+			"Tab 导航 · ↑↓选择 · 1–3直达 · Enter打开 · Esc返回" + builtins.shortcutHint(pageHelp, "", "帮助") + "。",
 			"会话：/new /sessions /find /switch ID /history。",
 			"工作流：/workflow；/workflow set model.FIELD JSON_VALUE 或 nodes.ID.prompt JSON_STRING。",
 			"网页：/workflow editor；保存：/workflow save PATH；外部地址需确认同一数据库，返回用 /workflow editor returned。",
@@ -245,9 +245,9 @@ func (m *model) footerHint() string {
 		return "↑↓选择 · 1–3直达 · Enter打开 · Tab输入 · Esc返回"
 	}
 	if m.width > 0 && m.width <= 56 {
-		return "Tab导航 · F1帮助 · Ctrl+P命令 · Ctrl+C退出"
+		return "Tab导航" + builtins.shortcutHint(pageHelp, "", "帮助") + builtins.shortcutHint(pagePalette, "", "命令") + " · Ctrl+C退出"
 	}
-	return "Tab 导航 · ↑↓ 选择 · Enter 打开 · F1 帮助 · Ctrl+P 命令 · Esc 返回 · Ctrl+C 退出"
+	return "Tab 导航 · ↑↓ 选择 · Enter 打开" + builtins.shortcutHint(pageHelp, " ", "帮助") + builtins.shortcutHint(pagePalette, " ", "命令") + " · Esc 返回 · Ctrl+C 退出"
 }
 
 func (m *model) showGraph() bool {

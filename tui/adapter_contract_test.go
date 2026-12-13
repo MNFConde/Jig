@@ -2,7 +2,9 @@ package tui_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,7 +102,22 @@ func TestLocalKeyNeverAppearsInSnapshotOrRemoteSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	server := httptest.NewServer(web.NewWithWorkDir(svc, dir))
+	// Keep both a live local key and an environment credential available to the client.
+	live, err := core.LocalCredential(endpoint, "temp", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.ForgetTemporaryCredential(endpoint, live)
+	t.Setenv("JIG_API_KEY_ENV", "JIG_CLIENT_TEST_KEY")
+	t.Setenv("JIG_CLIENT_TEST_KEY", secret)
+	handler := web.NewWithWorkDir(svc, dir)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := httputil.DumpRequest(r, true)
+		if err != nil || strings.Contains(string(request), secret) || strings.Contains(string(request), live) {
+			t.Error("could not verify that the remote request excludes local credentials")
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	remote, err := tui.NewHTTPBackend(server.URL)
 	if err != nil {

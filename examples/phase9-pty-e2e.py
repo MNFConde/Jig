@@ -21,34 +21,6 @@ phase5 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phase5)
 
 
-class TrackedTerminal:
-    """Keep action descriptions, never keystrokes or raw clipboard contents."""
-
-    def __init__(self, *args, **kwargs):
-        self.terminal = phase5.Terminal(*args, **kwargs)
-        self.steps = []
-
-    def __getattr__(self, name):
-        return getattr(self.terminal, name)
-
-    def drain(self, until, timeout, description, since=0):
-        self.steps.append(description)
-        try:
-            self.terminal.drain(until, timeout, description, since)
-        except RuntimeError:
-            raise RuntimeError(f"terminal wait failed at {description}") from None
-
-    def close(self):
-        if sys.exc_info()[0] is not None:
-            # Only retain layout and fixed UI labels in the failure record.
-            frame = self.screen.text()
-            labels = re.findall(r"模型配置|会话|工作流|导航|设置|帮助|命令面板|超时|失败|暂停|核对", frame)
-            layout = re.sub(r"[^\s│─┌┐└┘▶›]", "·", frame)
-            print(json.dumps({"steps": self.steps, "labels": labels, "layout": layout},
-                             ensure_ascii=False), file=sys.stderr)
-        self.terminal.close()
-
-
 def clean_env():
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("JIG_")}
     env["TERM"] = "xterm-256color"
@@ -215,7 +187,7 @@ def masked_setup_acceptance(binary, root):
         db = root / "stage-t.db"
         env = clean_env()
         set_log_directory(env, root / "stage-t-logs")
-        terminal = TrackedTerminal([str(binary), "--db", str(db), "tui"], env, str(root))
+        terminal = phase5.Terminal([str(binary), "--db", str(db), "tui"], env, str(root))
         try:
             terminal.drain("d 离线演示", 15, "first use")
             terminal.send("r")
@@ -248,6 +220,7 @@ def masked_setup_acceptance(binary, root):
             if path.is_file() and marker.encode() in path.read_bytes():
                 raise RuntimeError("credential in database or log")
     print("Stage T PTY: masked temporary key, model discovery, snapshot and log isolation passed")
+    print("PASS:masked")
 
 
 def first_start_acceptance(binary, root, model_url):
@@ -257,7 +230,7 @@ def first_start_acceptance(binary, root, model_url):
     env = clean_env()
     # Keep the model name compact and distinct for narrow terminal diagnostics.
     env.update(JIG_MODEL="p9-first", JIG_MODEL_BASE_URL=model_url)
-    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("ready", 20, "first-start session ready")
         terminal.send("/settings refresh\r")
@@ -292,7 +265,7 @@ def first_start_acceptance(binary, root, model_url):
     finally:
         terminal.close()
 
-    reopened = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", session_id], env, str(work))
+    reopened = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", session_id], env, str(work))
     try:
         reopened.drain(f"会话 {session_id}  ·  paused", 15, "first-start session restart")
         reopened.drain("阶段九首次启动中文任务", 8, "history after process restart")
@@ -301,6 +274,7 @@ def first_start_acceptance(binary, root, model_url):
     finally:
         reopened.close()
     print("first-start PTY: environment model reuse, Chinese task, session discovery/history, process restart and pause recovery passed")
+    print("PASS:first-start")
 
 
 def demo_to_model_acceptance(binary, root, model_url):
@@ -309,7 +283,7 @@ def demo_to_model_acceptance(binary, root, model_url):
     work.mkdir()
     env = clean_env()
     set_log_directory(env, root / "demo-switch-logs")
-    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("d 离线演示", 15, "startup demo choice")
         terminal.send("d")
@@ -369,6 +343,7 @@ def demo_to_model_acceptance(binary, root, model_url):
     finally:
         terminal.close()
     print("demo switch PTY: cancel, invalid credential, in-process save and offline snapshot isolation passed")
+    print("PASS:switch")
 
 
 def mock_demo_acceptance(binary, root):
@@ -377,7 +352,7 @@ def mock_demo_acceptance(binary, root):
     work.mkdir()
     env = clean_env()
     calls = phase5.ModelHandler.request_count
-    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work)], env, str(work))
     try:
         terminal.drain("d 离线演示", 15, "demo selection")
         terminal.send("d")
@@ -421,7 +396,7 @@ def mock_demo_acceptance(binary, root):
         terminal.drain("可恢复操作：retry", 15, "simulated failure recovery")
     finally:
         terminal.close()
-    terminal = TrackedTerminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", demo_id], env, str(work))
+    terminal = phase5.Terminal([str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", demo_id], env, str(work))
     try:
         terminal.drain("模拟演示", 15, "reopened simulated session")
         terminal.drain("可恢复操作：retry", 15, "reopened failure recovery")
@@ -436,6 +411,7 @@ def mock_demo_acceptance(binary, root):
     if list(work.iterdir()):
         raise RuntimeError("simulated tool modified the work directory")
     print("mock demo PTY: multi-turn, streaming, tool events, pause, failure, restart and recovery passed")
+    print("PASS:demo")
 
 
 def local_acceptance(binary, root, model_url):
@@ -461,7 +437,7 @@ def local_acceptance(binary, root, model_url):
     env.update(JIG_MODEL="jig-phase9-e2e", JIG_MODEL_BASE_URL=model_url)
     log_dir = root / "local-tui-logs"
     set_log_directory(env, log_dir)
-    terminal = TrackedTerminal(
+    terminal = phase5.Terminal(
         [str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", old["session_id"]],
         env,
         str(work),
@@ -561,6 +537,7 @@ def local_acceptance(binary, root, model_url):
     if state(binary, db, old["session_id"]).get("workflow_version") != v1:
         raise RuntimeError("old session no longer uses its original workflow snapshot")
     print("local PTY: keyboard navigation, session search/history, Chinese input, workflow edit/validation/publication and version isolation passed")
+    print("PASS:local")
     return db, work, v1, v2
 
 
@@ -597,7 +574,7 @@ def remote_acceptance(binary, root, model_url):
     env = clean_env()
     log_dir = root / "remote-tui-logs"
     set_log_directory(env, log_dir)
-    terminal = TrackedTerminal(
+    terminal = phase5.Terminal(
         [str(binary), "--db", str(root / "client-must-not-be-used.db"), "tui", "--server", f"http://127.0.0.1:{proxy_port}", "--workdir", str(client_work), "--session", old["session_id"]],
         env,
         str(root),
@@ -672,6 +649,7 @@ def remote_acceptance(binary, root, model_url):
 
     assert_isolated_log(terminal, log_dir, "mode=remote", "operation=event_stream", "error_code=operation_failed")
     print("remote PTY: server paths, session/history operations, remote workflow publication, disconnect cursor recovery and pinned versions passed")
+    print("PASS:remote")
 
 
 def editor_close_acceptance(binary, root, model_url):
@@ -698,7 +676,7 @@ def editor_close_acceptance(binary, root, model_url):
 
     draft_path = root / "stage9-editor-draft.json"
     write_workflow(draft_path, workflow(model_url, "Unsaved TUI prompt."))
-    terminal = TrackedTerminal(
+    terminal = phase5.Terminal(
         [str(binary), "--db", str(db), "tui", "--workdir", str(work), "--session", old["session_id"]],
         env,
         str(Path(binary).parent),
@@ -760,6 +738,7 @@ def editor_close_acceptance(binary, root, model_url):
         terminal.close()
 
     print("Linux PTY: TUI-started editor lease release, active-version refresh, pinned-session isolation and unsaved draft retention passed")
+    print("PASS:editor")
 
 
 def main(binary):

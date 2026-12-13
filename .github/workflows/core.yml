@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      real_model:
+        type: boolean
+        description: Run a real model request with the stage-t-model environment
+        default: false
 
 permissions:
   contents: read
@@ -37,8 +42,17 @@ jobs:
         run: |
           go vet ./cmd/jig ./command ./config ./core ./modeladapter ./session ./workflow ./tui ./web ./tests
           go test -count=1 ./command ./config ./modeladapter ./session ./workflow ./tui ./web
-          go test -count=1 -run '^(TestCommand|TestForkChecksDirectoryIdentity|TestResumeReusesDurableCommandResult)' ./core
+          go test -count=1 -run '^(TestProductionPackageDependencies|TestCoreDoesNotImportTerminalUI)$' ./tests
+          go test -count=1 -run '^(TestLocalCredentialIsolation|TestModelDiscoveryBoundaries|TestCredentialValueStaysOutOfSnapshotsDatabaseAndFailureArtifacts|TestCommand|TestForkChecksDirectoryIdentity|TestResumeReusesDurableCommandResult)' ./core
           go test -count=1 -run '^TestRemoteTUIForwardsWorkdirToServer$' ./cmd/jig
+      - name: Install isolated Secret Service dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
+      - name: Verify native credential round trip and cleanup
+        timeout-minutes: 5
+        run: bash tools/release/native-credentials.sh
       - name: Run full existing Linux Go checks
         if: runner.os == 'Linux'
         run: make check-go
@@ -47,3 +61,29 @@ jobs:
         run: |
           make check-coverage
           make check-branch-coverage
+
+  real-model:
+    if: github.event_name == 'workflow_dispatch' && inputs.real_model && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: stage-t-model
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build smoke test without credentials
+        run: go test -c -o "$RUNNER_TEMP/model.test" ./modeladapter
+      - name: Request a real model response
+        shell: bash
+        env:
+          JIG_REAL_MODEL_SMOKE: "1"
+          JIG_REAL_MODEL_BASE_URL: ${{ secrets.JIG_REAL_MODEL_BASE_URL }}
+          JIG_REAL_MODEL_NAME: ${{ secrets.JIG_REAL_MODEL_NAME }}
+          JIG_REAL_MODEL_API_KEY: ${{ secrets.JIG_REAL_MODEL_API_KEY }}
+        run: |
+          "$RUNNER_TEMP/model.test" -test.v -test.timeout=90s -test.run '^TestRealModelSmokeOptIn$' 2>&1 |
+            grep -E '^--- PASS: TestRealModelSmokeOptIn '
