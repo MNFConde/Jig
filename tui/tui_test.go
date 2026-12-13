@@ -210,15 +210,14 @@ func TestSessionModelInfoReportsSnapshotAndUnknownUsageHonestly(t *testing.T) {
 
 func TestSettingsPageSeparatesRemoteScopeAndKeepsSafeSources(t *testing.T) {
 	local := model{
-		page: pageSettings, width: 100, height: 30,
-		runtimeSettingsLoaded: true,
-		runtimeSettings: RuntimeSettings{Scope: "本地进程", Supported: true, Values: map[string]RuntimeValue{
-			"db":               {Value: "/tmp/jig/state.db", Source: "default"},
-			"model":            {Value: "local-model", Source: "JIG_MODEL"},
-			"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "argument"},
-			"model-timeout-ms": {Value: "30000", Source: "default"},
-			"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
-		}},
+		page: pageSettings, width: 100, height: 30, settingsModel: settingsModel{runtimeSettingsLoaded: true,
+			runtimeSettings: RuntimeSettings{Scope: "本地进程", Supported: true, Values: map[string]RuntimeValue{
+				"db":               {Value: "/tmp/jig/state.db", Source: "default"},
+				"model":            {Value: "local-model", Source: "JIG_MODEL"},
+				"model-base-url":   {Value: "http://127.0.0.1:1234/v1", Source: "argument"},
+				"model-timeout-ms": {Value: "30000", Source: "default"},
+				"api-key-env":      {Value: "JIG_MODEL_KEY", Source: "JIG_API_KEY_ENV"},
+			}}},
 	}
 	local.syncViewport()
 	localView := strings.Join(append(local.settingsPageContent(), local.settingsLogLines()...), "\n")
@@ -232,12 +231,11 @@ func TestSettingsPageSeparatesRemoteScopeAndKeepsSafeSources(t *testing.T) {
 	}
 
 	remote := model{
-		page: pageSettings, width: 100, height: 30,
-		runtimeSettingsLoaded: true,
-		runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", Supported: true, ReadOnly: true,
-			ClientValues: map[string]RuntimeValue{"server": {Value: "http://127.0.0.1:8080", Source: "argument"}, "workdir": {Value: "client/request", Source: "argument"}},
-			Values:       map[string]RuntimeValue{"workdir": {Value: "/srv/work", Source: "JIG_WORKDIR"}, "model": {Value: "server-model", Source: "JIG_MODEL"}},
-		},
+		page: pageSettings, width: 100, height: 30, settingsModel: settingsModel{runtimeSettingsLoaded: true,
+			runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", Supported: true, ReadOnly: true,
+				ClientValues: map[string]RuntimeValue{"server": {Value: "http://127.0.0.1:8080", Source: "argument"}, "workdir": {Value: "client/request", Source: "argument"}},
+				Values:       map[string]RuntimeValue{"workdir": {Value: "/srv/work", Source: "JIG_WORKDIR"}, "model": {Value: "server-model", Source: "JIG_MODEL"}},
+			}},
 	}
 	remote.syncViewport()
 	remoteView := strings.Join(append(remote.settingsPageContent(), remote.settingsLogLines()...), "\n")
@@ -250,7 +248,7 @@ func TestSettingsPageSeparatesRemoteScopeAndKeepsSafeSources(t *testing.T) {
 		t.Fatalf("remote settings mixed client DB or local credentials into the server scope: %s", remoteView)
 	}
 
-	oldServer := model{runtimeSettingsLoaded: true, runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", ReadOnly: true, Supported: false}}
+	oldServer := model{settingsModel: settingsModel{runtimeSettingsLoaded: true, runtimeSettings: RuntimeSettings{Scope: "服务端（只读）", ReadOnly: true, Supported: false}}}
 	lines := strings.Join(oldServer.settingsLogLines(), "\n")
 	if strings.Contains(lines, "模型：未配置") || !strings.Contains(lines, "不支持/未知") {
 		t.Fatalf("old server config was treated as empty local config: %s", lines)
@@ -288,10 +286,10 @@ func TestSettingsUpdateFailureKeepsCurrentValuesAndCanRefresh(t *testing.T) {
 		"model-timeout-ms": {Value: "30000", Source: "default"},
 	}}, validateTestRuntimeModel)
 	m := model{
-		ctx: ctx, backend: backend, page: pageSettings, runtimeSettingsLoaded: true,
-		runtimeSettings: RuntimeSettings{Values: map[string]RuntimeValue{
-			"model": {Value: "old-model", Source: "JIG_MODEL"},
-		}},
+		ctx: ctx, backend: backend, page: pageSettings, settingsModel: settingsModel{runtimeSettingsLoaded: true,
+			runtimeSettings: RuntimeSettings{Values: map[string]RuntimeValue{
+				"model": {Value: "old-model", Source: "JIG_MODEL"},
+			}}},
 	}
 	cmd := m.submit(`/settings model {"model":"bad-model","base_url":"file:///invalid"}`)
 	if cmd == nil {
@@ -640,7 +638,7 @@ func TestSubmitGuardsLoadingModelSelectionAndRuntimeSettings(t *testing.T) {
 		t.Fatalf("offline demo choice allowed=%t status=%q", m.demoAllowed, m.status)
 	}
 
-	m = model{input: textinputModelForTest(), state: session.Session{ID: "s"}, runtimeSettingsBusy: true}
+	m = model{input: textinputModelForTest(), state: session.Session{ID: "s"}, settingsModel: settingsModel{runtimeSettingsBusy: true}}
 	if cmd := m.submit("/new"); cmd != nil || !strings.Contains(m.status, "模型设置正在应用") {
 		t.Fatalf("new session during settings update status=%q command=%t", m.status, cmd != nil)
 	}

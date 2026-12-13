@@ -153,7 +153,7 @@ func runtimeValue(values map[string]RuntimeValue, key string) RuntimeValue {
 	return RuntimeValue{Source: "unknown"}
 }
 
-func (m *model) settingsPageContent() []string {
+func (m *settingsModel) settingsPageContent() []string {
 	if m.runtimeSettingsLoading {
 		return []string{"正在读取运行配置；下方可滚动查看，失败时用 /settings refresh 重试。"}
 	}
@@ -173,7 +173,7 @@ func (m *model) settingsPageContent() []string {
 	return []string{"本地进程：下方显示运行配置有效值及来源。", "/settings model 打开模型表单 · /settings refresh 刷新", "/settings model JSON_OBJECT 或 /settings model off 可直接调整设置。"}
 }
 
-func (m *model) settingsLogLines() []string {
+func (m *settingsModel) settingsLogLines() []string {
 	if !m.runtimeSettingsLoaded {
 		if m.runtimeSettingsLoading {
 			return []string{mutedStyle.Render("正在读取运行配置…")}
@@ -203,7 +203,7 @@ func (m *model) settingsLogLines() []string {
 	for _, item := range []struct{ label, key string }{
 		{"工作目录", "workdir"}, {"数据库（本地路径）", "db"},
 		{"模型", "model"}, {"模型地址", "model-base-url"},
-		{"模型超时（毫秒）", "model-timeout-ms"}, {"凭据引用（仅环境变量名）", "api-key-env"},
+		{"模型超时（毫秒）", "model-timeout-ms"}, {"凭据来源", "api-key-env"},
 		{"服务监听", "listen"},
 	} {
 		if remote && item.key == "db" {
@@ -217,7 +217,7 @@ func (m *model) settingsLogLines() []string {
 	} else {
 		lines = append(lines, `示例：/settings model {"model":"模型名","base_url":"http://127.0.0.1:1234/v1"}`)
 		lines = append(lines, "/settings model off 清除本进程默认工作流的运行模型。")
-		lines = append(lines, "只输入凭据环境变量名，不输入密钥值；当前会话/自定义工作流保持绑定快照。")
+		lines = append(lines, "仅在本地模型表单的掩码字段输入 Key；当前会话/自定义工作流保持绑定快照。")
 	}
 	if errorLine := m.runtimeSettingsErrorLine(); errorLine != "" {
 		lines = append(lines, errorLine)
@@ -240,7 +240,7 @@ func runtimeSettingLine(label, key string, values map[string]RuntimeValue) strin
 		}
 	}
 	if key == "api-key-env" && value.Value != "" {
-		display = "变量名 " + value.Value
+		display = credentialLabel(value.Value)
 	}
 	source := value.Source
 	if source == "" || source == "unknown" {
@@ -249,7 +249,7 @@ func runtimeSettingLine(label, key string, values map[string]RuntimeValue) strin
 	return fmt.Sprintf("%s：%s（来源：%s）", label, display, source)
 }
 
-func (m *model) runtimeSettingsErrorLine() string {
+func (m *settingsModel) runtimeSettingsErrorLine() string {
 	if m.runtimeSettingsError == "" {
 		return ""
 	}
@@ -273,7 +273,7 @@ func (m *model) sessionModelInfo() []string {
 		if model.APIKeyEnv == "" {
 			lines = append(lines, "凭据引用：未配置（未显示任何凭据值）")
 		} else {
-			lines = append(lines, "凭据引用：环境变量名 "+model.APIKeyEnv+"（未显示凭据值）")
+			lines = append(lines, "凭据引用："+credentialLabel(model.APIKeyEnv)+"（未显示凭据值）")
 		}
 	}
 	counts := map[string]int{"plan": 0, "split": 0, "phase": 0}
@@ -316,14 +316,41 @@ type runtimeSettingsMsg struct {
 	updated    bool
 }
 
-func (m *model) handleRuntimeSettings(msg runtimeSettingsMsg) tea.Cmd {
+// Update accepts only the current request. A closed dialog invalidates
+// reads without pretending an already submitted write was cancelled.
+func (m *settingsModel) Update(msg runtimeSettingsMsg) bool {
 	if msg.generation != m.runtimeSettingsGeneration {
-		return nil
+		return false
 	}
 	m.runtimeSettingsLoading = false
 	m.runtimeSettingsBusy = false
 	if msg.err != nil {
 		m.runtimeSettingsError = msg.err.Error()
+		return true
+	}
+	m.runtimeSettings = cloneRuntimeSettings(msg.settings)
+	m.runtimeSettingsLoaded = true
+	m.runtimeSettingsError = ""
+	return true
+}
+
+func (m *settingsModel) cancelRead() {
+	m.runtimeModelPendingInput = ""
+	if m.runtimeSettingsLoading {
+		m.runtimeSettingsGeneration++
+		m.runtimeSettingsLoading = false
+	}
+}
+
+func (m *settingsModel) View() []string {
+	return append(m.settingsPageContent(), m.settingsLogLines()...)
+}
+
+func (m *model) handleRuntimeSettings(msg runtimeSettingsMsg) tea.Cmd {
+	if !m.settingsModel.Update(msg) {
+		return nil
+	}
+	if msg.err != nil {
 		if form := m.runtimeModelSetup; form != nil && form.done {
 			form.done = false
 			form.diagnostic = msg.err.Error()
@@ -338,9 +365,6 @@ func (m *model) handleRuntimeSettings(msg runtimeSettingsMsg) tea.Cmd {
 		m.syncViewport()
 		return nil
 	}
-	m.runtimeSettings = cloneRuntimeSettings(msg.settings)
-	m.runtimeSettingsLoaded = true
-	m.runtimeSettingsError = ""
 	if msg.updated {
 		m.status = "本地默认工作流模型设置已更新；仅影响后续新会话"
 		if runtimeValue(msg.settings.Values, "model").Value != "" {
@@ -399,4 +423,14 @@ func (m *model) submitSettings(text string) tea.Cmd {
 		return cmd
 	}
 	return m.updateRuntimeModel(selectedModel)
+}
+
+func credentialLabel(ref string) string {
+	if strings.HasPrefix(ref, "JIG_LOCAL_KEY_") {
+		if strings.Contains(strings.TrimPrefix(ref, "JIG_LOCAL_KEY_"), "_") {
+			return "本次进程临时 Key"
+		}
+		return "系统凭据库"
+	}
+	return "环境变量名 " + ref
 }

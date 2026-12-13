@@ -16,7 +16,7 @@ func (m *model) closeModal() {
 	}
 	m.page = m.modalBasePage
 	m.navFocused = m.modalBaseNavFocused
-	m.runtimeModelPendingInput = ""
+	m.settingsModel.cancelRead()
 	if m.navFocused {
 		m.input.Blur()
 	} else {
@@ -83,8 +83,7 @@ func (m *model) modalView(background string) string {
 	footer := "Esc 关闭 · ↑↓/PgUp/PgDn 滚动"
 	if m.page == pageSettings {
 		title = "设置"
-		content = append(content, m.settingsPageContent()...)
-		content = append(content, m.settingsLogLines()...)
+		content = m.settingsModel.View()
 		if m.status != "" {
 			content = append(content, m.status)
 		}
