@@ -100,3 +100,23 @@ python3 tools/crushprobe/p2model.py tmp/crush tmp/p2bridge crush
 deny 在首次写入审批时明确拒绝，要求服务确认审批已解决且文件不存在。cancel 在文件已写入、后续模型响应仍被阻塞时按会话取消，要求收到匹配的取消事件、文件保留。两者均须重开 Jig，除非已确认结果或明确授权，连续两次推进不得重发。
 
 复用上述构建命令，将最后一个参数换成 deny 和 cancel。Linux 两项通过。模型各发出一次 write 请求，前者文件不存在，后者收到与 run_id 匹配的取消事件且文件保留。两次重开检测均未产生第二个 implement 记录。拒绝场景仍保守待确认，不能由拒绝某个工具推断整个回合没有其他副作用。
+
+### P4 原版命令验收条件
+
+使用真实 TUI 的用户命令面板选择五个工作流动作。用不同标记检查本地模型收到的请求及普通会话历史。任一动作进入模型或污染聊天即不满足确定性控制要求。另用终端回答交互问题。
+
+### P4 实测结论
+
+固定上游 46995314，运行 `python3 tools/crushprobe/probe.py tmp/crush --commands`。探针在隔离项目中创建五个带不同标记的 Markdown 命令，通过 tmux 在空输入按 /、Tab、输入 jig-动作名并回车。探针成功表示复现了原版行为。下表中的动作是命令面板条目，尚未实现 /jig 子命令。
+
+| 动作 | 带该标记的模型请求 | 普通会话出现标记 |
+| --- | ---: | --- |
+| start | 1 | 是 |
+| status | 1 | 是 |
+| continue | 1 | 是 |
+| cancel | 1 | 是 |
+| resume | 1 | 是 |
+
+从上游 internal/commands/commands.go 的 buildCommandSources 到 internal/ui/model/ui.go 的 ActionRunCustomCommand，命令内容最终传给 sendMessage。插件可增加 provider 和工具，PreToolUse 在工具执行前运行。MCP prompt 能触发服务端处理，但当前入口仍把内容交给模型。对这些路径的判断来自源码审查，实际终端测试覆盖 Markdown 命令。五项均未达到零模型请求和聊天隔离要求，转入 P5 本地薄补丁试验。工作流引擎、权限与模型执行仍可沿用既有边界，暂不决定正式 fork。
+
+另有独立上游问题。在默认选中否时，追加 `--yes-key` 用 y 回答，模型输入为 User answered: no，探针按预期报错。internal/ui/dialog/question_yesno.go 的 HandleKey 记录 lastResponse，QuestionForm 随后读取的 Response 却取自 selectedNo。用 Left 再 Enter 选择是，以及 HTTP 发送 yes=true 均验证模型确实收到肯定回答。不要依赖 y 快捷键完成本实验的交互验收。

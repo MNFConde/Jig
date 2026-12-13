@@ -11,6 +11,11 @@ project = root / 'project'
 project.mkdir()
 sock = str(root / 'c.sock')
 env = dict(HOME=str(root), PATH=os.environ['PATH'], TERM='xterm-256color', CRUSH_CLIENT_SERVER='1', XDG_RUNTIME_DIR=str(root), LANG='C.UTF-8')
+commands = '--commands' in sys.argv[2:]
+yes_key = '--yes-key' in sys.argv[2:]
+actions = ['start', 'status', 'continue', 'cancel', 'resume']
+observed = []
+answered = threading.Event()
 mode = 'normal'
 started = threading.Event()
 
@@ -21,8 +26,13 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        if mode == 'ask' and 'User answered: no' in str(d['messages'][-1]):
+            print('model received answer: no')
+        if mode == 'ask' and 'User answered: yes' in str(d['messages'][-1]):
+            answered.set()
         tool = None
         if d.get('tools') and d['messages'][-1]['role'] == 'user':
+            observed.append(str(d['messages'][-1]['content']))
             started.set()
             if mode == 'cancel':
                 time.sleep(8)
@@ -94,6 +104,11 @@ def messages():
 try:
     (project / 'sample.txt').write_text('JIG_SAMPLE')
     (project / 'AGENTS.md').write_text('Probe')
+    if commands:
+        folder = project / '.crush' / 'commands'
+        folder.mkdir(parents=True)
+        for name in actions:
+            (folder / f'jig-{name}.md').write_text('JIG_CONTROL_' + name)
     boot()
     sid = api(ws + '/sessions', dict(title='Jig Probe'))['id']
     events()
@@ -134,8 +149,21 @@ try:
                 seen = True
             if t == 'question_batch_request':
                 assert p['session_id'] == sid
-                answer = dict(request_id=p['questions'][0]['id'], selected_ids=['yes'])
-                assert api(ws + '/questions/answer', dict(batch_request_id=p['id'], responses=[answer]))['resolved']
+                if commands:
+                    for _ in range(50):
+                        if 'Proceed?' in tui('capture-pane', '-p'):
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise RuntimeError('missing TUI question')
+                    time.sleep(.6)
+                    if yes_key:
+                        tui('send-keys', 'y')
+                    else:
+                        tui('send-keys', 'Left', 'Enter')
+                else:
+                    answer = dict(request_id=p['questions'][0]['id'], yes=True)
+                    assert api(ws + '/questions/answer', dict(batch_request_id=p['id'], responses=[answer]))['resolved']
                 seen = True
             if t == 'run_complete' and p.get('run_id') == rid:
                 print(mode, p.get('text'), p.get('cancelled', False))
@@ -144,6 +172,9 @@ try:
                     assert p.get('text') == 'JIG_OK'
                 assert bool(p.get('cancelled')) == (mode == 'cancel')
                 break
+        if mode == 'ask':
+            assert answered.is_set(), 'TUI answer missing from model input'
+            print('yes answer verified', 'TUI' if commands else 'HTTP')
         if mode == 'read':
             assert 'JIG_SAMPLE' in str(messages())
         assert not (project / 'denied.txt').exists()
@@ -171,6 +202,31 @@ try:
             else:
                 raise RuntimeError(tui('capture-pane', '-p').strip()[-500:])
             print('TUI bidirectional OK')
+    if commands:
+        mode = 'control'
+        time.sleep(.6)
+        for name in actions:
+            marker = 'JIG_CONTROL_' + name
+            tui('send-keys', '/')
+            time.sleep(.25)
+            tui('send-keys', 'Tab')
+            time.sleep(.25)
+            tui('send-keys', '-l', 'jig-' + name)
+            time.sleep(.35)
+            screen = tui('capture-pane', '-p')
+            if 'jig-' + name not in screen:
+                raise RuntimeError(screen.strip()[-900:])
+            tui('send-keys', 'Enter')
+            for _ in range(60):
+                if any(marker in line for line in observed) and marker in str(messages()[-2:]):
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError(tui('capture-pane', '-p').strip()[-900:])
+            time.sleep(.4)
+            calls = sum(marker in line for line in observed)
+            assert calls == 1, (name, calls)
+            print(name, 'model calls', calls, 'chat marker present')
     before = messages()
     assert len(before) >= 13
     assert not (project / 'denied.txt').exists()
