@@ -146,6 +146,9 @@ func (c *client) run(ctx context.Context, in workflow.AgentInput, rid string) (c
 			if done.Run != rid || done.Session != c.sid {
 				continue
 			}
+			if done.Cancelled {
+				fmt.Println("matched cancelled run")
+			}
 			if done.Cancelled || done.Error != "" || done.Message == "" || strings.TrimSpace(done.Text) == "" {
 				return zero, fmt.Errorf("unconfirmed completion at %s", in.NodeID)
 			}

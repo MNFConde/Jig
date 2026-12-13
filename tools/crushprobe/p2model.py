@@ -10,9 +10,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
+def implementation(project):
+    attempts = [json.loads(f.read_text().splitlines()[0])
+                for f in (project / ".runs").glob("*.jsonl")]
+    run, = [a for a in attempts if a["Node"] == "implement"]
+    return run
+
+
 def main():
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["jig"], ["crush"]):
-        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY [jig|crush]")
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["jig"], ["crush"], ["deny"], ["cancel"]):
+        raise SystemExit("usage: p2model.py CRUSH_BINARY GO_PROBE_BINARY [jig|crush|deny|cancel]")
     crush_bin = str(Path(sys.argv[1]).resolve())
     probe_bin = str(Path(sys.argv[2]).resolve())
 
@@ -64,7 +71,7 @@ def main():
                 nonlocal write_calls
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
                 node, prompt = request_node(body)
-                if fault and node == "implement" and add_file.exists() and body.get("tools"):
+                if fault in ("jig", "crush", "cancel") and node == "implement" and add_file.exists() and body.get("tools"):
                     written.set()
                     release.wait(30)
                     return
@@ -193,6 +200,34 @@ def main():
             # Preserve the caller's Go environment; add only the isolated socket.
             go_env = os.environ.copy()
             go_env["CRUSH_SOCKET"] = str(sock)
+            go_env["JIG_PROBE_FAULT"] = fault or ""
+            if fault in ("deny", "cancel"):
+                with subprocess.Popen([probe_bin, "start"], cwd=project, env=go_env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as jig:
+                    try:
+                        if fault == "cancel":
+                            if not written.wait(20):
+                                raise TimeoutError("missing post-write request")
+                            run = implementation(project)
+                            url = f"http://localhost/v1{run['Workspace']}/agent/sessions/{run['Session']}/cancel"
+                            subprocess.run(["curl", "-fsS", "-m", "5", "--unix-socket", str(sock),
+                                            "--json", "{}", url], check=True)
+                        output, _ = jig.communicate(timeout=25)
+                        marker = "permission denied by fixture" if fault == "deny" else "matched cancelled run"
+                        if not jig.returncode or marker not in output or "status pending_confirmation" not in output:
+                            raise AssertionError(output)
+                    finally:
+                        release.set()
+                        if jig.poll() is None:
+                            jig.kill()
+                subprocess.run([probe_bin, "pending"], cwd=project, env=go_env, check=True, timeout=15)
+                implementation(project)
+                if write_calls != 1 or add_file.exists() != (fault == "cancel"):
+                    raise AssertionError("unexpected write count or file state")
+                if fault == "cancel" and "return a + b" not in add_file.read_text():
+                    raise AssertionError("write lost on cancel")
+                print("verified", marker, "file exists:", add_file.exists())
+                return
             if fault:
                 with subprocess.Popen([probe_bin, "start"], cwd=project, env=go_env) as jig:
                     try:

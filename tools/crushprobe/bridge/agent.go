@@ -41,12 +41,19 @@ func (c *client) fixturePermission(ctx context.Context, in workflow.AgentInput, 
 	if in.NodeID != "implement" || in.Step != 1 || req.Tool != "write" || req.Action != "write" || req.Params.Path != target || req.Params.Content != sample || !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("outside fixture approval: %q %q %q step %d", req.Tool, req.Params.Path, in.NodeID, in.Step)
 	}
+	action := "allow"
+	if os.Getenv("JIG_PROBE_FAULT") == "deny" {
+		action = "deny"
+	}
 	var grant struct{ Resolved bool }
-	if err = c.call(ctx, "/permissions/grant", map[string]any{"permission": data, "action": "allow"}, &grant); err != nil {
+	if err = c.call(ctx, "/permissions/grant", map[string]any{"permission": data, "action": action}, &grant); err != nil {
 		return err
 	}
 	if !grant.Resolved {
 		return fmt.Errorf("unresolved fixture permission")
+	}
+	if action == "deny" {
+		fmt.Println("permission denied by fixture")
 	}
 	return nil
 }
