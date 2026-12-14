@@ -29,11 +29,11 @@ updated: 2026-12-15
 | 请求 | 约束与结果 |
 | --- | --- |
 | GET `/v1/host` | 认证后返回 `protocol_version`（整数 1）、`workspace_id`、规范路径和能力列表。控制端核对本地目录与主版本，缺少所需能力即停止。 |
-| GET `/v1/sessions/{id}?workspace_id=…` | status 仅读已落盘状态、检查点、未决动作与允许操作。 |
+| GET `/v1/sessions/{id}?workspace_id=…` | status 仅读已落盘状态、检查点、未决动作与允许操作。交互模式还展示当前一次性请求及最近节点。 |
 | POST `/v1/start` | JSON 必填 `workspace_id`、`request_id`、`workflow_id` 和 `task`。绑定已发布修订并创建独立流程会话。 |
 | POST `/v1/sessions/{id}/{operation}` | JSON 必填 `workspace_id`、`request_id`、`checkpoint_id`。continue 推进暂停点，resume 核对中断现场，cancel 仅请求取消目标运行。未决动作另需指定动作 ID 与明确的确认结果或一次重试授权。 |
 
-读成功返回 200。变更先持久化再返回 202 和会话、请求标识。工作区内同一请求 ID 和相同参数返回原受理结果，参数冲突、检查点过期或执行会话忙返回 409。错误 JSON 仅含稳定 `code` 与脱敏 `message`。400 invalid_request、401 unauthorized、403 workspace_mismatch、404 session_not_found、409 conflict、426 unsupported_version、503 capability_unavailable。先认证再查归属。控制连接关闭只结束观察，宿主停机停止接单并保留未决意图。
+读成功返回 200。启动、推进、取消和恢复先持久化再返回 202 和会话、请求标识。工作区内同一请求 ID 和相同参数返回原受理结果，参数冲突、检查点过期或执行会话忙返回 409。错误 JSON 仅含稳定 `code` 与脱敏 `message`。400 invalid_request、401 unauthorized、403 workspace_mismatch、404 session_not_found、409 conflict、426 unsupported_version、503 capability_unavailable。先认证再查归属。控制连接关闭只结束观察，宿主停机停止接单并保留未决意图。
 
 ### Jig 与 Crush
 
@@ -56,6 +56,14 @@ updated: 2026-12-15
 Crush 仍仅提供文本。唯一持有文件能力的资源端是 Jig 宿主。显式配对的 `-edit` 与 `-writer` 授权读取工作区根下一个现有普通 UTF-8 源文件（最长 64 KiB），每次模型调用附带最新快照。开启后在 capabilities 声明 `single-file-edit`。仅指定的 agent 节点可提出完整替换，严格返回单个 JSON 字段 `content`。路径由操作者指定，模型无权选择文件、工具或命令。宿主校验目录绑定、原件身份与内容，在同目录临时写入后原子替换，保留普通权限。要求独占可信工作区，禁止并行外部修改。写入前持久化意图，结果不明须核对文件再确认或显式重试。测试沿用独立 argv 授权，仅运行可信检查器，不能假定模型生成代码可信。默认无文件能力。编码授权与状态目录绑定，不能通过重启更换目标。
 
 会话查询增加 `usage`，按独立远端尝试累计可核实的输入、输出 token，分别为 `input_tokens` 和 `output_tokens`，`unknown_attempts` 列出缺失次数。读取失败时整个对象为 null。估算与缺失均记未知，控制请求不触发模型。
+
+### 阶段 13 原生终端
+
+固定补丁版 Crush 设置 `JIG_HOST_STATE`（绝对私有目录）后，在普通输入框保留独立词 `/jig`。此时斜杠直接输入，原生命令面板用 `Ctrl+P` 打开；未设置时保留原快捷键。仅连接当前本地工作目录绑定的宿主，拒绝远端和路径不匹配。控制不进入聊天、提示历史或模型，失败不转发、不自动重发。`/jig start <任务>` 返回会话 ID，`/jig status|continue|cancel|resume <会话ID>` 显式选定目标，启动携带新请求 ID 和工作流版本，继续、取消与恢复携带新请求 ID 和查询到的检查点。状态显示工作区、流程、步骤、节点、验证摘要、待核对动作及操作。未知结果通过宿主原有带修订的显式核对协议处理。
+
+宿主 `-interactive` 启用独立交互并绑定状态目录。终端仅连接声明 interactive 的宿主。每次命令或文件替换前通过 status 查看一次性审批（目标、范围），模型澄清通过同一入口提问。`/jig answer <会话ID> <请求ID> <allow|deny|回答>` 提交到 `POST /v1/sessions/{id}/answer`，JSON 字段 workspace_id、prompt_id、answer。仅接受对应会话当前请求的首答，冲突返回 409。拒绝或取消不执行待审批操作。关闭 UI 不撤销请求，重连重新查询。宿主退出丢弃未决授权，按动作日志核对。交互在 Crush 原生界面显式查询，独立于普通聊天的权限与提问队列，不授予持续权限。
+
+交互 status 的 prompt 为 null 或含 kind、prompt_id、text 的对象，answer 首答返回 202 和 session_id。审批只接受 allow、deny。澄清回复会作为数据随同原节点输入发送给新的隔离执行会话，每个节点调用最多追问一次。展示的 step、node 和 verification 是进度提示，不作为恢复依据。验证输出仅展示退出码、输出字节数和固定测试标记，审批展示受信配置中的目标文件或完整 argv，禁止在命令参数中放凭据。
 
 ## 工作流与发布
 

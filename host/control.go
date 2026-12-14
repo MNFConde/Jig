@@ -45,6 +45,9 @@ func (h *Host) handler() http.Handler {
 			return
 		}
 		caps := []string{}
+		if h.interactive {
+			caps = append(caps, "interactive")
+		}
 		if h.available(r.Context()) {
 			caps = append(caps, "text-only")
 			if h.edit.file != "" {
@@ -57,6 +60,7 @@ func (h *Host) handler() http.Handler {
 		})
 	})
 	mux.HandleFunc("GET /v1/sessions/{id}", h.status)
+	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/start", h.control)
 	mux.HandleFunc("POST /v1/sessions/{id}/{operation}", h.control)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +82,10 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	j := h.jobs[id]
 	active := j != nil
+	var p *prompt
+	if active {
+		p = j.prompt
+	}
 	cancellable := active && j.stop != nil && !j.cancelled
 	s, err := h.service.Status(r.Context(), id)
 	h.mu.Unlock()
@@ -100,8 +108,13 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var step int
+	var node, note string
+	_ = h.db.QueryRowContext(r.Context(), "SELECT step,node,note FROM host_progress WHERE session_id=?", id).Scan(&step, &node, &note)
 	ops := []string{}
 	switch {
+	case p != nil:
+		ops = append(ops, "answer", "cancel")
 	case cancellable:
 		ops = append(ops, "cancel")
 	case active || s.Clarification != nil:
@@ -113,6 +126,7 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 		ops = append(ops, "resume")
 	}
 	reply(w, 200, map[string]any{
+		"prompt": p, "step": step, "node": node, "verification": note, "diagnostic": s.Diagnostic,
 		"session_id": id, "revision": s.Revision, "checkpoint_id": s.CheckpointID,
 		"workflow_version": s.WorkflowVersion, "status": s.Status, "active": active,
 		"usage":           h.usage(r.Context(), id),

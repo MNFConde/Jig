@@ -1,0 +1,62 @@
+---
+type: verification
+status: active
+summary: "Crush 原生终端控制、一次性审批与会话隔离"
+updated: 2026-12-15
+---
+
+# 阶段 13 原生终端验收
+
+## 在本地启用
+
+沿用[阶段 11](phase11.md)的固定版本构建、可信工作区和私有 Unix 套接字。使用补丁版 Crush 启动服务，设置好可信的提供商及模型，确认服务套接字权限为 0600。另开两个终端，在同一工作目录分别运行下列两条命令。替换示例路径，给交互模式使用独立的工作区外 0700 状态目录。仅在终端客户端设置 JIG_HOST_STATE。
+
+~~~sh
+bin/jig-host -interactive -dir "$PWD" -state "$HOME/.jig-interactive" -crush "$HOME/.crush-private/server.sock" -workflow examples/quickstart.json
+JIG_HOST_STATE="$HOME/.jig-interactive" bin/crush-text --host "unix://$HOME/.crush-private/server.sock"
+~~~
+
+工作流需要验证命令或写入源文件时，按[阶段 12](phase12.md)显式授权。命令完整参数会显示给审批人，配置中不要写入凭据。命令仍以当前用户身份执行，只批准受信任的程序、脚本和工作区。交互状态库不能关闭审批后直接重开。
+
+| 普通输入框 | 结果 |
+| --- | --- |
+| `/jig start 检查当前方案` | 受理后显示流程会话 ID，记下 ID 供重连使用。 |
+| `/jig status <ID>` | 刷新快照。可查看工作区、工作流版本、步骤、节点、最近验证摘要、一次性请求和恢复选项。 |
+| `/jig answer <ID> <请求ID> allow` 或 `deny` | 仅允许或拒绝这一次文件替换或命令执行。提问时将最后一项换为回答，回答会发送给模型。 |
+| `/jig continue <ID>` | 推进一个暂停步骤。 |
+| `/jig cancel <ID>` | 仅取消当前可取消的模型调用或等待答复的请求。已启动的验证命令受命令超时约束。 |
+| `/jig resume <ID>` | 接续可恢复的流程。遇到 pending_confirmation 时，先查实实际结果，再按[宿主协议](../10-contracts.md#阶段-11-本地执行范围)显式确认或授权重试。 |
+
+用上下键滚动面板，Esc 关闭，Ctrl+P 打开普通命令面板。未设置 JIG_HOST_STATE 时仍使用 Crush 原有快捷键。工作流审批由原生终端面板向宿主提交，普通 Crush 工具继续使用原有弹窗。授权只在宿主进程内有效。模型节点的十分钟预算包含等待提问及文件审批的时间。一次提问后新建执行会话继续该节点。控制请求本身不产生模型调用，启动与推进获准的工作流会调用模型。
+
+## Linux 复跑
+
+需要 Go 1.27.4、Python 3、tmux 和 curl。使用本地模拟模型，真实运行终端、Crush 服务与 Jig 宿主。仓库的默认入口及远程 fork 保持原样。
+
+~~~sh
+bash tools/crush/build.sh --text-only --output bin/crush-text
+go build -o bin/jig-host ./cmd/jig-host
+(cd tools/crush/overlay && go test -race ./internal/jigwire)
+go test -race ./host/... ./core ./session ./cmd/jig-host
+python3 -B tools/crushprobe/native_smoke.py bin/crush-text bin/jig-host
+python3 -B tools/crushprobe/probe.py bin/crush-text --commands
+python3 -B tools/crushprobe/coding_smoke.py bin/crush-text bin/jig-host
+~~~
+
+[原生补丁](../../tools/crush/native.patch)改动两个既有文件，新增实现放在[独立目录](../../tools/crush/overlay/internal)。该目录的 go.mod 用于单独测试传输包。界面代码依赖固定版本 Crush 的 internal 包，构建时复制到临时检出。在已应用两个补丁和新增文件的 Crush 源码目录运行 `go test -run 'TestJig|TestPermission|TestQuestion' ./internal/ui/model`。连同阶段 11 补丁共涉及五个既有文件，增加 44 行，删除 5 行。
+
+## 验证范围
+
+- [宿主交互回归](../../host/interaction_test.go)并行启动两个流程，验证交叉答复被拒绝、同一问题并发首答只有一个 202、其他答复 409、过期审批失效、取消后旧请求失效。核实拒绝不写文件、命令执行前等待批准、命令摘要隐藏自由文本和状态目录拒绝降级。
+- [传输回归](../../tools/crush/overlay/internal/jigwire/connect_unix_test.go)覆盖工作区身份、目录与端点权限、协议与能力不匹配、断线不重试和重定向拒绝。Windows 连接仍关闭。
+- 未启用集成时，原生面板、工具拒绝、提问和取消通过。普通自定义命令对照仍进入模型。阶段 12 模拟回归保留 21 条事件和 RED、GREEN、GREEN、GREEN 的检查顺序。
+
+## 2026-12-15 Linux 结果
+
+[原生终端脚本](../../tools/crushprobe/native_smoke.py)连续通过两轮。分别验证逐键输入与粘贴，启动后重开终端取得相同问题 ID，重复回答返回 409。第一步批准替换与命令后暂停，断开宿主时查询仅给本地诊断。重启宿主后标记文件仍只有一条记录，continue 后增加到两条，resume 后拒绝第三次执行，记录仍为两条。
+
+两个终端使用不同聊天会话，两个工作流同时等待审批。跨流程答复返回 409，定向取消后另一个审批仍可见。第二个终端拒绝后首个终端的迟到授权返回 409，文件不变，状态列出 confirm 和 retry。普通对话可用，两份聊天历史均无控制指令，模拟模型未收到控制文本。模型节点产生工作流请求，普通聊天可携带原生工具。
+
+初次联调复现逐键斜杠打开上游面板、首次初始化引导阻塞、模拟标题请求抢先消耗提问和后续步骤重复提问。修复快捷键路由，为隔离工作区预置 AGENTS.md，模拟提问限定为第一步未澄清的工作节点流式请求。验证摘要回归先复现自由文本泄漏，现仅保留固定标记或计数。
+
+干净 Linux 源码副本运行 `make check`、`make check-coverage`、`make check-branch-coverage` 通过。业务语句覆盖率 83.2% → 83.3%，分支 73.0% → 73.1%（3559/4866）。宿主、核心、会话、宿主命令和独立传输包竞态测试通过。固定 Crush 源码内的界面定向测试、构建与升级脚本测试通过。覆盖率统计沿用 README 口径，不含注入上游的界面。未验证其他系统的终端行为、真实模型交互、进程强杀和平台升级故障。默认发布入口未切换。

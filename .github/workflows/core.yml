@@ -39,7 +39,9 @@ jobs:
           files=$(gofmt -l cmd command config core host modeladapter session workflow tools tui web tests)
           test -z "$files" || { printf 'Run gofmt on:\n%s\n' "$files"; exit 1; }
       - name: Check portable packages
+        # The overlay transport is independent of the pinned Crush UI module.
         run: |
+          (cd tools/crush/overlay && go test ./internal/jigwire)
           go vet ./cmd/jig ./cmd/jig-host ./host/... ./command ./config ./core ./modeladapter ./session ./workflow ./tui ./web ./tests
           go test -count=1 ./cmd/jig-host ./host/... ./command ./config ./modeladapter ./session ./workflow ./tui ./web
           go test -count=1 -run '^(TestProductionPackageDependencies|TestCoreDoesNotImportTerminalUI)$' ./tests

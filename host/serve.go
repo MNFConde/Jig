@@ -21,6 +21,9 @@ func Serve(ctx context.Context, dir, state, socket string, definition []byte, al
 }
 
 func ServeWithEdit(ctx context.Context, dir, state, socket string, definition []byte, allow [][]string, file, writer string) error {
+	return ServeInteractive(ctx, dir, state, socket, definition, allow, file, writer, false)
+}
+func ServeInteractive(ctx context.Context, dir, state, socket string, definition []byte, allow [][]string, file, writer string, interactive bool) error {
 	state, err := filepath.Abs(state)
 	if err != nil || local.ValidateDir(state) != nil {
 		return errBinding
@@ -30,14 +33,14 @@ func ServeWithEdit(ctx context.Context, dir, state, socket string, definition []
 	}
 	// Pin each execution to one socket identity. A later attempt may attach
 	// to a restarted service only after validating its new private endpoint.
-	h, err := openEdited(ctx, dir, state, definition, allow, func() remote {
+	h, err := openMode(ctx, dir, state, definition, allow, func() remote {
 		tr, err := local.DialTransport(socket)
 		if err != nil {
 			return crush.New(nil)
 		}
 		tr.DisableKeepAlives = true
 		return crush.New(tr)
-	}, editPolicy{file, writer})
+	}, editPolicy{file, writer}, interactive)
 	if err != nil {
 		return err
 	}

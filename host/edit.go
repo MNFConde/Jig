@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"jig/core"
 	"jig/workflow"
 )
 
@@ -95,6 +97,16 @@ func (h *Host) apply(ctx context.Context, s snapshot, text string) (string, erro
 	data, err := replacement(text)
 	if err != nil {
 		return "", err
+	}
+	if h.interactive && !bytes.Equal(s.data, data) {
+		call, ok := core.ExternalCallFrom(ctx)
+		if !ok {
+			return "", errDenied
+		}
+		if _, err = h.ask(ctx, call.Session.ID, "approval", fmt.Sprintf("Replace once %q (%d bytes)", h.edit.file, len(data))); err != nil {
+			h.note(ctx, call.Session.ID, "Edit not approved")
+			return "", err
+		}
 	}
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()

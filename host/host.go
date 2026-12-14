@@ -30,6 +30,7 @@ type remote interface {
 }
 type remoteRun struct{ workspace, session, run string }
 type job struct {
+	prompt    *prompt
 	client    remote
 	target    remoteRun
 	stop      context.CancelFunc
@@ -37,8 +38,9 @@ type job struct {
 }
 
 type Host struct {
-	edit    editPolicy
-	writeMu sync.Mutex
+	interactive bool
+	edit        editPolicy
+	writeMu     sync.Mutex
 	policy
 	id, version string
 	service     *core.Service
@@ -56,6 +58,9 @@ func open(ctx context.Context, dir, state string, definition []byte, allow [][]s
 	return openEdited(ctx, dir, state, definition, allow, connect, editPolicy{})
 }
 func openEdited(ctx context.Context, dir, state string, definition []byte, allow [][]string, connect func() remote, edit editPolicy) (*Host, error) {
+	return openMode(ctx, dir, state, definition, allow, connect, edit, false)
+}
+func openMode(ctx context.Context, dir, state string, definition []byte, allow [][]string, connect func() remote, edit editPolicy, interactive bool) (*Host, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, errBinding
@@ -103,6 +108,10 @@ func openEdited(ctx context.Context, dir, state string, definition []byte, allow
 	}
 	if edit.file != "" {
 		binding += fmt.Sprintf("\x00edit:%q:%q", edit.file, edit.writer)
+	}
+	h.interactive = interactive
+	if interactive {
+		binding += "\x00interactive"
 	}
 	h.service, err = core.OpenHosted(ctx, path, core.HostOptions{Binding: binding, Agent: h.agent, Command: h.execute})
 	if err != nil {
@@ -153,6 +162,13 @@ Return only JSON in the form {"steps":[{"id":"step-1","title":"Task"}]} with uni
 	if err != nil {
 		return "", err
 	}
+	if h.interactive {
+		prompt += "\nIf user input is essential, you may instead return only {\"jig_clarification\":\"question\"} once."
+	}
+	h.progress(ctx, c.Session.ID, in.Step, in.NodeID)
+	return h.runNode(ctx, c, in, source, prompt, generatedPlan, true)
+}
+func (h *Host) runNode(ctx context.Context, c core.ExternalCall, in workflow.AgentInput, source snapshot, prompt string, generatedPlan, mayAsk bool) (string, error) {
 	client := h.connect()
 	ctx, stop := context.WithTimeout(ctx, 10*time.Minute)
 	defer stop()
@@ -181,8 +197,16 @@ Return only JSON in the form {"steps":[{"id":"step-1","title":"Task"}]} with uni
 	if cancelled {
 		return "", context.Canceled
 	}
-	if workflow.ParseClarification(text) != nil {
-		return "", errDenied
+	if q := workflow.ParseClarification(text); err == nil && q != nil {
+		if !mayAsk || !h.interactive {
+			return "", errDenied
+		}
+		a, e := h.ask(ctx, c.Session.ID, "question", q.Question)
+		if e != nil {
+			return "", e
+		}
+		data, _ := json.Marshal(map[string]string{"question": q.Question, "answer": a})
+		return h.runNode(ctx, c, in, source, prompt+"\nClarification: "+string(data), generatedPlan, false)
 	}
 	if generatedPlan && err == nil {
 		if _, err := workflow.ParsePlan([]byte(text)); err != nil {
@@ -211,6 +235,10 @@ func (h *Host) launch(s session.Session) {
 func (h *Host) cancel(j *job) {
 	j.cancelled = true
 	j.stop()
+	if j.client == nil {
+		j.prompt = nil
+		return
+	}
 	target, client := j.target, j.client
 	h.wg.Go(func() {
 		ctx, stop := context.WithTimeout(h.ctx, 5*time.Second)

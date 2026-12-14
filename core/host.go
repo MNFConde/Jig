@@ -14,6 +14,7 @@ type ExternalCall struct {
 	Session session.Session
 	Key     string
 	Ordinal int
+	Step    int
 }
 
 func ExternalCallFrom(ctx context.Context) (ExternalCall, bool) {

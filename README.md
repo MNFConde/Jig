@@ -39,7 +39,7 @@ Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/MNFCo
 
 进入 TUI 后输入 `/run` 推进，显示 `paused` 后输入 `/continue`；显示 `completed` 后按 Ctrl+C 退出。安装升级、CLI、真实模型、恢复、网页编辑器和排障见[用户手册](docs/guide/README.md)。
 
-独立工作流宿主可按[阶段 11 验收](docs/testing/phase11.md)单独构建和测试。默认使用受限文本调用。可按[阶段 12 验收](docs/testing/phase12.md)单独授权源文件、写入节点和验证命令。
+独立工作流宿主可按[阶段 11 验收](docs/testing/phase11.md)单独构建和测试。默认使用受限文本调用。可按[阶段 12 验收](docs/testing/phase12.md)单独授权源文件、写入节点和验证命令。在 Crush 原生终端控制流程，见[阶段 13 验收](docs/testing/phase13.md)。
 
 ## 开发检查
 

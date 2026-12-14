@@ -90,7 +90,8 @@ func (s *Service) Advance(ctx context.Context, id string, expected int64) (state
 	result, runErr := graph.RunWithPlanContextObserved(ctx, attempt.Checkpoint, attempt.Messages, attempt.MessageSources, contextOverride, agent,
 		func(ctx context.Context, node workflow.Node, step int) (workflow.CommandResult, error) {
 			if s.hosted != nil {
-				return runActionWithExecutor(ctx, attempt, node, step, s.hosted.Command)
+				call := ExternalCall{Session: attempt.Session, Step: step, Key: fmt.Sprintf("%d:%s", step, node.ID)}
+				return runActionWithExecutor(context.WithValue(ctx, externalKey{}, call), attempt, node, step, s.hosted.Command)
 			}
 			return runAction(ctx, attempt, node, step)
 		}, acceptedPlan, attempt.PlanResponse, attempt.PlanContext,

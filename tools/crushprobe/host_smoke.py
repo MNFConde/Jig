@@ -37,7 +37,7 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 class ModelFixture:
-    def __init__(self, respond=None):
+    def __init__(self, respond=None, *, allow_chat=None):
         self.requests = []
         self.tool_requests = []
         self.lock = threading.Lock()
@@ -67,7 +67,7 @@ class ModelFixture:
                     if tools not in (None, []):
                         fixture.tool_requests.append(request)
 
-                if tools not in (None, []):
+                if tools not in (None, []) and not (allow_chat and allow_chat(request)):
                     self._send_json(400, {"error": {"message": "tools are not allowed in this smoke test"}})
                     return
 

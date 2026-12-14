@@ -58,6 +58,7 @@ updated: 2026-12-15
 | [Crush fork 固定与升级验收](testing/crush-fork.md) | 阶段 10 固定版本、许可边界、补丁预算、上游试合并与回退步骤。 |
 | [阶段 11 验收](testing/phase11.md) | 独立宿主、Crush 文本能力限制、协议核对、恢复与权限验证。 |
 | [阶段 12 验收](testing/phase12.md) | 单文件权限、真实与模拟模型、测试修正、用量和跨进程恢复。 |
+| [阶段 13 验收](testing/phase13.md) | Crush 原生终端命令、会话隔离、一次性审批与提问。 |
 | [阶段 T 验证](testing/phase-t.md) | 阶段 8、9、T 共用的验收矩阵、三平台 CI、凭据与模型复跑、覆盖率和人工抽查记录。 |
 | [阶段 10 前置专项验证](testing/pre-phase10.md) | TUI 断线恢复、写入核对、临时输出、代码拆分与 Linux 验收。 |
 | [代码组织重构验证](testing/refactor.md) | 包边界、覆盖率基线与重构后比较、旧会话兼容和平台验证范围。 |

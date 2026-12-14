@@ -151,6 +151,8 @@ git -C "$repo_dir" checkout --quiet --detach "$fork_sha"
 mkdir -p "$(dirname "$staged_output")"
 if ((text_only)); then
     git -C "$repo_dir" apply "$script_dir/text-only.patch"
+    git -C "$repo_dir" apply "$script_dir/native.patch"
+    cp -R "$script_dir/overlay/internal/." "$repo_dir/internal/"
     printf 'applied Jig text-only v1 restriction\n'
 fi
 go_bin=${GO:-go}

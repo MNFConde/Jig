@@ -31,6 +31,7 @@ func run(ctx context.Context, args []string) error {
 	workflow := flags.String("workflow", "", "Jig workflow JSON file")
 	commands := flags.String("commands", "", "trusted JSON array of command argv lists")
 	edit := flags.String("edit", "", "authorized workspace file to edit")
+	interactive := flags.Bool("interactive", false, "require one-time approval for commands and edits")
 	writer := flags.String("writer", "", "workflow agent node allowed to edit the file")
 	if err := flags.Parse(args); err != nil {
 		return errors.New("invalid host arguments")
@@ -56,7 +57,7 @@ func run(ctx context.Context, args []string) error {
 	if err = os.MkdirAll(*state, 0700); err != nil {
 		return errors.New("cannot create private state directory")
 	}
-	if err = host.ServeWithEdit(ctx, *dir, *state, *socket, definition, allow, *edit, *writer); err != nil {
+	if err = host.ServeInteractive(ctx, *dir, *state, *socket, definition, allow, *edit, *writer, *interactive); err != nil {
 		return errors.New("host unavailable: check binding, private sockets, workflow and capabilities")
 	}
 	return nil

@@ -1,0 +1,93 @@
+diff --git a/internal/cmd/root.go b/internal/cmd/root.go
+index 3fc676b..f30a620 100644
+--- a/internal/cmd/root.go
++++ b/internal/cmd/root.go
+@@ -184,6 +184,9 @@ crush --continue
+ 		com := common.DefaultCommon(ws)
+ 		model := ui.New(com, sessionID, continueLast)
+ 		model.SetResumeCommand(resumeCommand(cmd))
++		if u, err := server.ParseHostURL(clientHost); err == nil && u.Scheme == "unix" {
++			model.EnableLocalJig()
++		}
+ 
+ 		inputFilter := ui.NewFilter()
+ 		var env uv.Environ = os.Environ()
+diff --git a/internal/ui/model/ui.go b/internal/ui/model/ui.go
+index 565354a..3ef323e 100644
+--- a/internal/ui/model/ui.go
++++ b/internal/ui/model/ui.go
+@@ -285,6 +285,7 @@ type (
+ 
+ // UI represents the main user interface model.
+ type UI struct {
++	jig          jigPanel
+ 	com          *common.Common
+ 	session      *session.Session
+ 	sessionFiles []SessionFile
+@@ -1098,6 +1099,9 @@ func (m *UI) loadMCPrompts() tea.Msg {
+ 
+ // Update handles updates to the UI model.
+ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
++	if m.jig.handle(msg) {
++		return m, nil
++	}
+ 	var cmds []tea.Cmd
+ 	m.beginFrameUpdate()
+ 	// Update terminal capabilities
+@@ -4127,6 +4131,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+ 					return tea.Batch(m.runShellCommand(value))
+ 				}
+ 
++				if m.jig.enabled(value) {
++					m.historyReset()
++					return m.jig.submit(value, m.com.Workspace.WorkingDir())
++				}
+ 				attachments := m.attachments.List()
+ 				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
+ 				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
+@@ -4208,7 +4216,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+ 				if cmd != nil {
+ 					cmds = append(cmds, cmd)
+ 				}
+-			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "":
++			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "" && jigSlashShortcut():
+ 				if cmd := m.openCommandsDialog(); cmd != nil {
+ 					cmds = append(cmds, cmd)
+ 				}
+@@ -4684,6 +4692,10 @@ func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
+ func (m *UI) View() tea.View {
+ 	var v tea.View
+ 	v.AltScreen = true
++	if m.jig.text != "" {
++		v.Content = m.jig.view(m.width, m.height)
++		return v
++	}
+ 	if !m.isTransparent {
+ 		v.BackgroundColor = m.com.Styles.Background
+ 	}
+@@ -4773,7 +4785,11 @@ func (m *UI) ShortHelp() []key.Binding {
+ 	tab := k.Tab
+ 	commands := k.Commands
+ 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
+-		commands.SetHelp("/ or ctrl+p", "commands")
++		if jigSlashShortcut() {
++			commands.SetHelp("/ or ctrl+p", "commands")
++		} else {
++			commands.SetHelp("ctrl+p", "commands")
++		}
+ 	}
+ 
+ 	switch m.state {
+@@ -4903,7 +4919,11 @@ func (m *UI) FullHelp() [][]key.Binding {
+ 	hasSession := m.hasSession()
+ 	commands := k.Commands
+ 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
+-		commands.SetHelp("/ or ctrl+p", "commands")
++		if jigSlashShortcut() {
++			commands.SetHelp("/ or ctrl+p", "commands")
++		} else {
++			commands.SetHelp("ctrl+p", "commands")
++		}
+ 	}
+ 
+ 	switch m.state {

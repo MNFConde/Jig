@@ -46,7 +46,7 @@ func journalAgent(a *session.Advance, next workflow.Agent) workflow.Agent {
 			}
 			return text, nil
 		}
-		call := ExternalCall{Session: a.Session, Key: key, Ordinal: ordinal}
+		call := ExternalCall{Session: a.Session, Key: key, Ordinal: ordinal, Step: in.Step}
 		text, err := next(context.WithValue(ctx, externalKey{}, call), in)
 		if err != nil || strings.TrimSpace(text) == "" {
 			return "", fmt.Errorf("%w: %s has no verified response", session.ErrPending, key)
