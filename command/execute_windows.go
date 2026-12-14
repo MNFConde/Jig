@@ -47,6 +47,7 @@ func executeCommand(ctx context.Context, spec Spec) (result Result, actionErr er
 	// Do not use CommandContext: its watcher may cancel between Start and Job
 	// assignment, leaving a suspended process that could later be resumed alive.
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	cmd.Env = spec.Env
 	cmd.Dir, cmd.Stdout, cmd.Stderr = spec.WorkDir, &stdout, &stderr
 	cmd.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 	cmd.WaitDelay = time.Second

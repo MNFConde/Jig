@@ -39,6 +39,8 @@ Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/MNFCo
 
 进入 TUI 后输入 `/run` 推进，显示 `paused` 后输入 `/continue`；显示 `completed` 后按 Ctrl+C 退出。安装升级、CLI、真实模型、恢复、网页编辑器和排障见[用户手册](docs/guide/README.md)。
 
+独立工作流宿主可按[阶段 11 验收](docs/testing/phase11.md)单独构建和测试。当前仅支持受限文本调用及明确授权的 Jig 验证命令。
+
 ## 开发检查
 
 在 Linux 或 WSL 使用 [Go 版本](go.mod)、[Node.js 版本](.node-version)及 [pnpm 版本](web/package.json)。源码应位于支持符号链接和可执行文件的 Linux 文件系统；共享挂载不支持时，在 Linux 用户目录检出源码。

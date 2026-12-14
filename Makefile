@@ -3,12 +3,12 @@
 TARGET_ARCH ?= amd64
 PACKAGE_DIR ?= dist
 PNPM ?= pnpm
-BUSINESS_PACKAGE_PATTERNS ?= ./core/... ./command/... ./cmd/jig/... ./modeladapter/... ./session/... ./workflow/... ./tui/... ./web/...
+BUSINESS_PACKAGE_PATTERNS ?= ./core/... ./host/... ./command/... ./cmd/jig/... ./cmd/jig-host/... ./modeladapter/... ./session/... ./workflow/... ./tui/... ./web/...
 
 check: check-go check-web
 
 check-go:
-	@files="$$(gofmt -l cmd command config core modeladapter session workflow tools tui web tests)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
+	@files="$$(gofmt -l cmd command config core host modeladapter session workflow tools tui web tests)" && test -z "$$files" || { printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; }
 	go vet ./...
 	go test ./...
 

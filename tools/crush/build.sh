@@ -6,10 +6,11 @@ lock_file="$script_dir/lock.env"
 source_repo=''
 output_path='tmp/crush-build/crush'
 offline=0
+text_only=0
 
 usage() {
     cat >&2 <<'EOF'
-usage: build.sh [--source LOCAL_REPO] [--output FILE] [--lock FILE] [--offline]
+usage: build.sh [--source LOCAL_REPO] [--output FILE] [--lock FILE] [--offline] [--text-only]
 
 Build the locked Crush fork in a disposable checkout. --source uses an existing
 local repository without fetching Git remotes. --offline also disables Go
@@ -34,6 +35,7 @@ while (($#)); do
             lock_file=$2
             shift 2
             ;;
+        --text-only) text_only=1; shift ;;
         --offline)
             offline=1
             shift
@@ -147,6 +149,10 @@ fi
 
 git -C "$repo_dir" checkout --quiet --detach "$fork_sha"
 mkdir -p "$(dirname "$staged_output")"
+if ((text_only)); then
+    git -C "$repo_dir" apply "$script_dir/text-only.patch"
+    printf 'applied Jig text-only v1 restriction\n'
+fi
 go_bin=${GO:-go}
 if ((offline)); then
     (cd "$repo_dir" && GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local "$go_bin" build -trimpath -o "$staged_output" "$build_package")

@@ -89,6 +89,7 @@ type Event struct {
 type Store struct {
 	db       *sql.DB
 	locksDir string
+	hosted   bool
 }
 
 // lockSessionID acquires the per-session OS lock used by all cross-process
@@ -104,6 +105,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if ctx == nil {
 		return nil, invalid("context is nil")
 	}
+	return openDatabase(ctx, path, "")
+}
+
+func openDatabase(ctx context.Context, path, binding string) (*Store, error) {
 	canonicalPath, err := canonicalDatabasePath(path)
 	if err != nil {
 		return nil, err
@@ -135,12 +140,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	store := &Store{db: db, locksDir: locksDir}
+	store := &Store{db: db, locksDir: locksDir, hosted: binding != ""}
 	if err := pingDatabase(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping SQLite session store: %w", err)
 	}
-	if err := store.migrate(ctx); err != nil {
+	if err := store.migrate(ctx, binding); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -579,7 +584,7 @@ func (s *Store) Failure(ctx context.Context, id string) (Failure, error) {
 	return result, nil
 }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) migrate(ctx context.Context, binding string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return databaseError("begin session schema migration", err)
@@ -588,6 +593,16 @@ func (s *Store) migrate(ctx context.Context) error {
 	var version int
 	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return databaseError("read session schema version", err)
+	}
+	if binding != "" && version != 0 {
+		if version != hostSchema {
+			return ErrConflict
+		}
+		var existing string
+		if err := tx.QueryRowContext(ctx, "SELECT binding FROM host_identity").Scan(&existing); err != nil || existing != binding {
+			return ErrConflict
+		}
+		return tx.Commit()
 	}
 	if version > 7 {
 		return fmt.Errorf("session database schema version %d is newer than supported version 7", version)
@@ -801,6 +816,17 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 7`); err != nil {
 		return databaseError("set session schema version", err)
+	}
+	if binding != "" {
+		if _, err := tx.ExecContext(ctx, "CREATE TABLE host_identity(binding TEXT PRIMARY KEY)"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO host_identity VALUES(?)", binding); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", hostSchema)); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return databaseError("commit session schema migration", err)

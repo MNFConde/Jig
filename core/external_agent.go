@@ -27,8 +27,14 @@ func OpenWithExternalAgent(ctx context.Context, path string, agent workflow.Agen
 }
 
 func journalAgent(a *session.Advance, next workflow.Agent) workflow.Agent {
+	counts := make(map[string]int)
 	return func(ctx context.Context, in workflow.AgentInput) (string, error) {
 		key := fmt.Sprintf("agent:%d:%s", in.Step, in.NodeID)
+		counts[key]++
+		ordinal := counts[key]
+		if ordinal > 1 {
+			key += fmt.Sprintf(":%d", ordinal)
+		}
 		data, launch, err := a.Action(ctx, key)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", key, err)
@@ -40,7 +46,8 @@ func journalAgent(a *session.Advance, next workflow.Agent) workflow.Agent {
 			}
 			return text, nil
 		}
-		text, err := next(ctx, in)
+		call := ExternalCall{Session: a.Session, Key: key, Ordinal: ordinal}
+		text, err := next(context.WithValue(ctx, externalKey{}, call), in)
 		if err != nil || strings.TrimSpace(text) == "" {
 			return "", fmt.Errorf("%w: %s has no verified response", session.ErrPending, key)
 		}

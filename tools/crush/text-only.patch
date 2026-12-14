@@ -1,0 +1,61 @@
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -229,6 +229,10 @@
+ 	for _, e := range c.endpoints() {
+ 		mux.HandleFunc(e.Method()+" "+e.Path(), e.Handler())
+ 	}
++	mux.HandleFunc("GET /v1/jig/text-only", func(w http.ResponseWriter, _ *http.Request) {
++		w.WriteHeader(http.StatusNoContent)
++	})
++	mux.HandleFunc("POST /v1/workspaces/{id}/jig/text-only", c.handlePostWorkspaceAgent)
+ 	mux.HandleFunc("GET /v1/docs/", c.handleDocsIndex)
+ 	mux.HandleFunc("GET /v1/docs/openapi.json", c.handleDocsSpec)
+ 	// http.Server.Shutdown waits for active requests without ever
+--- a/internal/server/proto.go
++++ b/internal/server/proto.go
+@@ -7,6 +7,7 @@
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -651,6 +652,11 @@
+ 	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+ 		c.server.logError(r, "Failed to decode request", "error", err)
+ 		jsonError(w, http.StatusBadRequest, "failed to decode request")
++		return
++	}
++
++	if r.Pattern == "POST /v1/workspaces/{id}/jig/text-only" && !strings.HasPrefix(msg.RunID, "jig-text-v1-") {
++		jsonError(w, http.StatusBadRequest, "missing restricted run identifier")
+ 		return
+ 	}
+ 
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -990,7 +990,13 @@
+ 	}()
+ 
+ 	// Copy mutable fields under lock to avoid races with SetTools.
+-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
++	toolsForRun := func() []fantasy.AgentTool {
++		if strings.HasPrefix(call.RunID, "jig-text-v1-") {
++			return nil
++		}
++		return filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
++	}
++	agentTools := toolsForRun()
+ 	largeModel := call.Model
+ 	systemPrompt := a.systemPrompt.Get()
+ 	promptPrefix := largeModel.SystemPromptPrefix
+@@ -1128,7 +1134,7 @@
+ 			// servers disabled for this repository.
+ 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
+ 				callContext,
+-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
++				toolsForRun(),
+ 			), startToolCall)
+ 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir), a.getCacheControlOptions())
+ 

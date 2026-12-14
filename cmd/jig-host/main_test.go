@@ -1,0 +1,35 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestHostArguments(t *testing.T) {
+	base := t.TempDir()
+	wf := filepath.Join(base, "workflow")
+	policy := filepath.Join(base, "policy")
+	args := []string{"-dir", base, "-state", filepath.Join(base, "state"), "-crush", "relative", "-workflow", wf}
+	check := func(args []string, want string) {
+		t.Helper()
+		err := run(t.Context(), args)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("unexpected diagnostic: %v", err)
+		}
+	}
+	check(nil, "missing")
+	check(args, "cannot read")
+	if err := os.WriteFile(wf, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args = append(args, "-commands", policy)
+	check(args, "command policy")
+	if err := os.WriteFile(policy, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(args, "host unavailable")
+	args[3] = wf
+	check(args, "state directory")
+}

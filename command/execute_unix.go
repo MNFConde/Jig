@@ -26,6 +26,7 @@ func executeUnixCommand(ctx context.Context, spec Spec, observe func(int) (bool,
 	}
 	var stdout, stderr commandOutput
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	cmd.Env = spec.Env
 	cmd.Dir, cmd.Stdout, cmd.Stderr = spec.WorkDir, &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second

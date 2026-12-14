@@ -156,16 +156,22 @@ func (s *Store) Rewind(ctx context.Context, id string, expected int64, checkpoin
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id,checkpoint_id,revision,graph,event_seq,messages,context,status) VALUES(?,?,?,?,?,?,?,?)`, id, newID, expected+1, saved.Graph, boundary, encoded, saved.Context, saved.Status); err != nil {
 		return Session{}, databaseError("save rewind checkpoint", err)
 	}
+	// A hosted initial checkpoint predates planning. Its plan and split
+	// replies were produced on the discarded branch, including step zero.
+	pattern := "agent:[1-9]*:*"
+	if s.hosted {
+		pattern = "agent:*"
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO action_journal(session_id,initial_checkpoint_id,action_key,result,has_result,retry_authorized)
 		SELECT session_id,?,action_key,
-            CASE WHEN action_key GLOB 'agent:[1-9]*:*' THEN NULL ELSE result END,
-            CASE WHEN action_key GLOB 'agent:[1-9]*:*' THEN 0 ELSE has_result END,
+            CASE WHEN action_key GLOB ? THEN NULL ELSE result END,
+            CASE WHEN action_key GLOB ? THEN 0 ELSE has_result END,
             retry_authorized
-        FROM action_journal WHERE session_id=? AND initial_checkpoint_id=?`, newID, id, checkpointID); err != nil {
+        FROM action_journal WHERE session_id=? AND initial_checkpoint_id=?`, newID, pattern, pattern, id, checkpointID); err != nil {
 		return Session{}, databaseError("preserve rewound checkpoint actions", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)
-		SELECT session_id,?,workflow_version,steps,plan_response,plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=?`, newID, id, checkpointID); err != nil {
+		SELECT session_id,?,workflow_version,steps,plan_response,plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=? AND ?`, newID, id, checkpointID, !s.hosted || len(saved.Graph) > 0); err != nil {
 		return Session{}, databaseError("restore rewind checkpoint plan", err)
 	}
 	state.Revision++
@@ -250,7 +256,7 @@ func (s *Store) Fork(ctx context.Context, source string, expected int64, checkpo
 		return Session{}, databaseError("create fork checkpoint", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO checkpoint_plans(session_id,checkpoint_id,workflow_version,steps,plan_response,plan_context)
-		SELECT ?,?,workflow_version,steps,plan_response,plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=?`, id, cp, source, checkpointID); err != nil {
+		SELECT ?,?,workflow_version,steps,plan_response,plan_context FROM checkpoint_plans WHERE session_id=? AND checkpoint_id=? AND ?`, id, cp, source, checkpointID, !s.hosted || len(saved.Graph) > 0); err != nil {
 		return Session{}, databaseError("copy fork checkpoint plan", err)
 	}
 	for _, message := range saved.Messages {

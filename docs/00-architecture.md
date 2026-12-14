@@ -2,7 +2,7 @@
 type: architecture
 status: draft
 summary: "Jig 核心、运行适配与各界面的依赖方向"
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 架构总纲
@@ -10,6 +10,8 @@ updated: 2026-12-14
 ## Crush 迁移目标
 
 阶段 10–16 采用独立的 Jig 工作流宿主和可跟随上游更新的 Crush 小型 fork。范围见[迁移需求](requirements.md#crush-迁移验收目标)与[决策 D-07](decisions.md#d-07-crush-原生终端与独立工作流宿主)。下图描述目标部署，当前版本仍按[首版契约](10-contracts.md)运行。
+
+阶段 11 已提供可单独构建的 `jig-host`。本地控制端、执行会话关联和命令授权位于 `host`，私有传输和 Crush 协议各自独立。核心以 `OpenHosted` 注入外部 Agent 和验证命令执行函数。宿主使用独立数据库版本，旧入口拒绝推进。限制补丁只启用文本请求，尚未切换默认终端。见[阶段 11 验收](testing/phase11.md)。
 
 ~~~mermaid
 flowchart LR

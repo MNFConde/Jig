@@ -33,6 +33,7 @@ var (
 type Spec struct {
 	Argv      []string
 	WorkDir   string
+	Env       []string // nil inherits the process environment.
 	TimeoutMS int
 }
 

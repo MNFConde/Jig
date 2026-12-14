@@ -2,7 +2,7 @@
 type: spec
 status: active
 summary: "版本化配置、会话恢复、事件与 CLI 的首版契约"
-updated: 2026-12-13
+updated: 2026-12-15
 ---
 
 # 首版契约
@@ -17,6 +17,39 @@ updated: 2026-12-13
 | 5 | 交互 TUI、本地/HTTP 会话操作、实时文本流及断线续接 | 已交付；见[阶段 5 验收](testing/phase5.md)。 |
 | 6 | 网页编辑与临时服务回收 | 已交付；见[阶段 6 验收](testing/phase6.md)。 |
 | 7 | Linux、Windows、macOS 的 CLI/TUI 交付，Linux 编辑器资源交付，旧会话兼容恢复和性能复测 | 三平台原生发布包、终端及跨系统验收已通过，见[阶段 7 验收](testing/phase7.md)。 |
+
+## 独立工作流宿主 v1（阶段 11 目标）
+
+### 控制端与 Jig
+
+首个宿主进程只服务一个工作区。启动时解析绝对路径和符号链接，记录目录身份，生成工作区标识并绑定独立状态库。重开时复核目录身份、工作区标识与数据库绑定。路径被替换、会话归属不符或旧入口尝试推进宿主专属会话时拒绝执行。
+
+本地 HTTP 仅监听当前用户私有目录（0700）下的 Unix 套接字（0600），核验所有者，拒绝符号链接和不可信父目录。每次启动生成 32 字节随机令牌，以同目录私有文件（0600）交给本地控制端。每次请求验证 Bearer 令牌，退出清理本实例的套接字与令牌。禁止通过 URL、日志、事件或工作流快照传递凭据。缺少等价访问控制的平台拒绝启动。
+
+| 请求 | 约束与结果 |
+| --- | --- |
+| GET `/v1/host` | 认证后返回 `protocol_version`（整数 1）、`workspace_id`、规范路径和能力列表。控制端核对本地目录与主版本，缺少所需能力即停止。 |
+| GET `/v1/sessions/{id}?workspace_id=…` | status 仅读已落盘状态、检查点、未决动作与允许操作。 |
+| POST `/v1/start` | JSON 必填 `workspace_id`、`request_id`、`workflow_id` 和 `task`。绑定已发布修订并创建独立流程会话。 |
+| POST `/v1/sessions/{id}/{operation}` | JSON 必填 `workspace_id`、`request_id`、`checkpoint_id`。continue 推进暂停点，resume 核对中断现场，cancel 仅请求取消目标运行。未决动作另需指定动作 ID 与明确的确认结果或一次重试授权。 |
+
+读成功返回 200。变更先持久化再返回 202 和会话、请求标识。工作区内同一请求 ID 和相同参数返回原受理结果，参数冲突、检查点过期或执行会话忙返回 409。错误 JSON 仅含稳定 `code` 与脱敏 `message`。400 invalid_request、401 unauthorized、403 workspace_mismatch、404 session_not_found、409 conflict、426 unsupported_version、503 capability_unavailable。先认证再查归属。控制连接关闭只结束观察，宿主停机停止接单并保留未决意图。
+
+### Jig 与 Crush
+
+宿主通过私有 Unix 套接字连接独立运行的 Crush 服务，禁用重定向。按[固定版本](testing/crush-fork.md)验证 HTTP v1。用独立客户端 UUID 打开工作区，核对返回路径与目录身份。宿主持有工作区 SSE 连接，终端退出不释放它。服务重启后重新绑定并核对旧会话。宿主关闭时释放自己的连接，不关闭共享服务。工作流验证命令继续由 Jig 执行，Go 核心仅接收注入的 Agent。
+
+1. 派发前持久化宿主版本、工作区、流程会话与修订、分支、检查点、节点调用序号、尝试号、Crush 执行会话和唯一 run_id。普通聊天不共用执行会话。资源端无法强制执行流程权限与宿主上限的交集时拒绝派发。审批不能扩大上限。
+2. 先订阅再提交。POST agent 返回 202 仅表示受理。run_id 用于关联，不能依赖服务端去重。仅处理 session_id 和 run_id 同时匹配的 run_complete。取消、错误、缺失消息 ID 或空正文均不能确认成功。按消息 ID 核对同一会话持久化的 assistant 正文，允许短暂延迟，只重读消息。涉及工具时还须独立核实工具结果。
+3. 断流或重启后只读核对。没有可靠关联时保留 pending_confirmation，禁止按最后一条消息推断或重发。确认结果绑定原尝试，显式重试分配新尝试和 run_id。回退与分叉隔离后续回答。取消不能证明已撤销写入。
+
+### 阶段 11 本地执行范围
+
+`jig-host -dir DIR -state PRIVATE -crush SOCKET -workflow FILE` 使用工作区外的独立状态目录，套接字路径必须是绝对路径。GET host 的 workflow_id 是当前发布修订。POST resume 恢复未决动作时同时给出 status 中的 `revision` 和 `action_id`（取自 `pending_actions`），搭配 `result`（核实后的非空回答字符串或命令结果对象）或 `retry=true`，不能两者兼有。未决状态只允许指定动作恢复。status 返回会话元数据、可用操作与未决键。断流核对只记录 `observation`，其值为 `unlinked_message`（有回答但无法关联运行）、`no_answer`、`unavailable` 或空字符串，不返回命令正文、原始远端错误或凭据。中断后用新请求 ID 显式 resume 核对；已受理请求的重放不会重新调度。
+
+首版只声明 text-only 能力。私有 Crush 服务须支持 GET `/v1/jig/text-only`（204），仅向 `/v1/workspaces/{id}/jig/text-only` 提交前缀为 `jig-text-v1-` 的全新 run_id。资源端在构造本次模型调用前清空工具，缺失能力不回退。每次尝试新建专用执行会话，历史由 Jig 检查点提供。普通聊天与样例审批不进入这条路径。使用可信的本地 Crush 配置和服务，工具禁用不隔离服务自身加载的项目配置、上下文或后台功能。
+
+验证命令由流程节点声明，宿主可用 `-commands FILE` 提供可信的完整 argv 数组列表，默认空。只允许解析后未改变的绝对可执行文件路径和逐项相同的参数，拒绝越界路径和符号链接替换。命令仅在绑定目录执行，不继承宿主凭据。允许某条命令意味着信任该程序和它加载的项目代码，argv 白名单不提供操作系统沙箱。阶段 11 不授予模型文件或 shell 工具，后续编码阶段需单独实现并验证资源端策略。
 
 ## 工作流与发布
 

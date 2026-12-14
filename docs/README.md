@@ -2,7 +2,7 @@
 type: index
 status: active
 summary: "Jig 的文档入口与事实来源"
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 文档地图
@@ -56,6 +56,7 @@ updated: 2026-12-14
 | [阶段 9 验证](testing/phase9.md) | TUI 完整操作入口的阶段起点覆盖率、契约交付和后续验收证据。 |
 | [Crush 集成验证](testing/crush-spike.md) | 独立分支的集成边界、故障恢复和上游升级验收。 |
 | [Crush fork 固定与升级验收](testing/crush-fork.md) | 阶段 10 固定版本、许可边界、补丁预算、上游试合并与回退步骤。 |
+| [阶段 11 验收](testing/phase11.md) | 独立宿主、Crush 文本能力限制、协议核对、恢复与权限验证。 |
 | [阶段 T 验证](testing/phase-t.md) | 阶段 8、9、T 共用的验收矩阵、三平台 CI、凭据与模型复跑、覆盖率和人工抽查记录。 |
 | [阶段 10 前置专项验证](testing/pre-phase10.md) | TUI 断线恢复、写入核对、临时输出、代码拆分与 Linux 验收。 |
 | [代码组织重构验证](testing/refactor.md) | 包边界、覆盖率基线与重构后比较、旧会话兼容和平台验证范围。 |

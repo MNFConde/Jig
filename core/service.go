@@ -21,6 +21,7 @@ type Service struct {
 	store        *session.Store
 	agent        workflow.Agent
 	external     bool
+	hosted       *HostOptions
 	outputs      *outputHub
 	defaultMu    sync.RWMutex
 	defaultModel *workflow.ModelConfig
