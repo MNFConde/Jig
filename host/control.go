@@ -47,6 +47,9 @@ func (h *Host) handler() http.Handler {
 		caps := []string{}
 		if h.available(r.Context()) {
 			caps = append(caps, "text-only")
+			if h.edit.file != "" {
+				caps = append(caps, "single-file-edit")
+			}
 		}
 		reply(w, 200, map[string]any{
 			"protocol_version": 1, "workspace_id": h.id, "path": h.dir,
@@ -112,6 +115,7 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]any{
 		"session_id": id, "revision": s.Revision, "checkpoint_id": s.CheckpointID,
 		"workflow_version": s.WorkflowVersion, "status": s.Status, "active": active,
+		"usage":           h.usage(r.Context(), id),
 		"pending_actions": keys, "observation": observation, "operations": ops,
 	})
 }
@@ -238,7 +242,7 @@ func (h *Host) submit(ctx context.Context, op, id string, q request) (string, in
 
 func (h *Host) canAdvance(ctx context.Context, s session.Session, q request, op string) int {
 	d, err := h.service.Workflow(ctx, s.ID)
-	if err != nil || h.validate(d) != nil {
+	if err != nil || h.validate(d) != nil || h.edit.validate(h.dir, d) != nil {
 		return 503
 	}
 	if q.Action != "" {

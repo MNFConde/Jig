@@ -30,12 +30,17 @@ func run(ctx context.Context, args []string) error {
 	socket := flags.String("crush", "", "private Crush socket")
 	workflow := flags.String("workflow", "", "Jig workflow JSON file")
 	commands := flags.String("commands", "", "trusted JSON array of command argv lists")
+	edit := flags.String("edit", "", "authorized workspace file to edit")
+	writer := flags.String("writer", "", "workflow agent node allowed to edit the file")
 	if err := flags.Parse(args); err != nil {
 		return errors.New("invalid host arguments")
 	}
 	if flags.NArg() != 0 || *dir == "" || *state == "" || *socket == "" || *workflow == "" {
 		flags.Usage()
 		return errors.New("missing host arguments")
+	}
+	if (*edit == "") != (*writer == "") {
+		return errors.New("host arguments -edit and -writer must be provided together")
 	}
 	definition, err := os.ReadFile(*workflow)
 	if err != nil {
@@ -51,7 +56,7 @@ func run(ctx context.Context, args []string) error {
 	if err = os.MkdirAll(*state, 0700); err != nil {
 		return errors.New("cannot create private state directory")
 	}
-	if err = host.Serve(ctx, *dir, *state, *socket, definition, allow); err != nil {
+	if err = host.ServeWithEdit(ctx, *dir, *state, *socket, definition, allow, *edit, *writer); err != nil {
 		return errors.New("host unavailable: check binding, private sockets, workflow and capabilities")
 	}
 	return nil

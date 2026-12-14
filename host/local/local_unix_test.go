@@ -18,7 +18,7 @@ import (
 )
 
 func TestListenAuthenticatesAndCleansUp(t *testing.T) {
-	parent := t.TempDir()
+	parent := socketDir(t)
 	if err := os.Chmod(parent, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestListenRejectsInsecureDirectories(t *testing.T) {
 }
 
 func TestDialTransportUsesOnlyValidatedUnixSocket(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestDialTransportUsesOnlyValidatedUnixSocket(t *testing.T) {
 }
 
 func TestDialTransportRejectsSymlinkAndUnprivateDirectory(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -246,4 +246,19 @@ func modeOf(info os.FileInfo) os.FileMode {
 		return 0
 	}
 	return info.Mode()
+}
+
+// A test name under macOS TMPDIR can exceed sockaddr_un.sun_path.
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "jig-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

@@ -37,6 +37,8 @@ type job struct {
 }
 
 type Host struct {
+	edit    editPolicy
+	writeMu sync.Mutex
 	policy
 	id, version string
 	service     *core.Service
@@ -51,6 +53,9 @@ type Host struct {
 }
 
 func open(ctx context.Context, dir, state string, definition []byte, allow [][]string, connect func() remote) (*Host, error) {
+	return openEdited(ctx, dir, state, definition, allow, connect, editPolicy{})
+}
+func openEdited(ctx context.Context, dir, state string, definition []byte, allow [][]string, connect func() remote, edit editPolicy) (*Host, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, errBinding
@@ -78,7 +83,7 @@ func open(ctx context.Context, dir, state string, definition []byte, allow [][]s
 		return nil, err
 	}
 	root, stop := context.WithCancel(ctx)
-	h := &Host{policy: policy{dir: dir, binding: binding}, id: fmt.Sprintf("%x", sha256.Sum256([]byte(binding))), connect: connect, lock: lock, ctx: root, stop: stop, jobs: make(map[string]*job)}
+	h := &Host{edit: edit, policy: policy{dir: dir, binding: binding}, id: fmt.Sprintf("%x", sha256.Sum256([]byte(binding))), connect: connect, lock: lock, ctx: root, stop: stop, jobs: make(map[string]*job)}
 	for _, row := range allow {
 		h.allow = append(h.allow, slices.Clone(row))
 	}
@@ -89,12 +94,15 @@ func open(ctx context.Context, dir, state string, definition []byte, allow [][]s
 		}
 	}()
 	d, err := workflow.Parse(definition)
-	if err != nil || h.validate(d) != nil {
+	if err != nil || h.validate(d) != nil || edit.validate(dir, d) != nil {
 		return nil, errDenied
 	}
 	path := filepath.Join(state, "sessions.db")
 	if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
 		return nil, errBinding
+	}
+	if edit.file != "" {
+		binding += fmt.Sprintf("\x00edit:%q:%q", edit.file, edit.writer)
 	}
 	h.service, err = core.OpenHosted(ctx, path, core.HostOptions{Binding: binding, Agent: h.agent, Command: h.execute})
 	if err != nil {
@@ -141,6 +149,10 @@ func (h *Host) agent(ctx context.Context, in workflow.AgentInput) (string, error
 		prompt += `
 Return only JSON in the form {"steps":[{"id":"step-1","title":"Task"}]} with unique step IDs and nonempty titles.`
 	}
+	source, prompt, err := h.sourcePrompt(in.NodeID, prompt)
+	if err != nil {
+		return "", err
+	}
 	client := h.connect()
 	ctx, stop := context.WithTimeout(ctx, 10*time.Minute)
 	defer stop()
@@ -165,6 +177,7 @@ Return only JSON in the form {"steps":[{"id":"step-1","title":"Task"}]} with uni
 	j.target, j.stop, j.client = remoteRun{}, nil, nil
 	cancelled := j.cancelled
 	h.mu.Unlock()
+	h.collect(client, target)
 	if cancelled {
 		return "", context.Canceled
 	}
@@ -175,6 +188,9 @@ Return only JSON in the form {"steps":[{"id":"step-1","title":"Task"}]} with uni
 		if _, err := workflow.ParsePlan([]byte(text)); err != nil {
 			return "", core.ErrInvalidPlan
 		}
+	}
+	if err == nil && h.edit.file != "" && in.NodeID == h.edit.writer {
+		return h.apply(ctx, source, text)
 	}
 	return text, err
 }

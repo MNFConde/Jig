@@ -17,6 +17,7 @@ func openLedger(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS host_observations(run_id TEXT PRIMARY KEY,evidence TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS host_usage(run_id TEXT PRIMARY KEY,input INTEGER NOT NULL,output INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS host_requests(
  request_id TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id));
  CREATE TABLE IF NOT EXISTS host_attempts(

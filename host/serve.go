@@ -17,6 +17,10 @@ import (
 
 // Serve keeps workflow execution independent of the lifetime of UI requests.
 func Serve(ctx context.Context, dir, state, socket string, definition []byte, allow [][]string) error {
+	return ServeWithEdit(ctx, dir, state, socket, definition, allow, "", "")
+}
+
+func ServeWithEdit(ctx context.Context, dir, state, socket string, definition []byte, allow [][]string, file, writer string) error {
 	state, err := filepath.Abs(state)
 	if err != nil || local.ValidateDir(state) != nil {
 		return errBinding
@@ -26,14 +30,14 @@ func Serve(ctx context.Context, dir, state, socket string, definition []byte, al
 	}
 	// Pin each execution to one socket identity. A later attempt may attach
 	// to a restarted service only after validating its new private endpoint.
-	h, err := open(ctx, dir, state, definition, allow, func() remote {
+	h, err := openEdited(ctx, dir, state, definition, allow, func() remote {
 		tr, err := local.DialTransport(socket)
 		if err != nil {
 			return crush.New(nil)
 		}
 		tr.DisableKeepAlives = true
 		return crush.New(tr)
-	})
+	}, editPolicy{file, writer})
 	if err != nil {
 		return err
 	}

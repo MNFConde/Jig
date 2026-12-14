@@ -5,6 +5,7 @@ import http.client
 import http.server
 import json
 import os
+import secrets
 import socket
 import stat
 import subprocess
@@ -36,11 +37,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 class ModelFixture:
-    def __init__(self):
+    def __init__(self, respond=None):
         self.requests = []
         self.tool_requests = []
         self.lock = threading.Lock()
         fixture = self
+        self.key = secrets.token_hex(32)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -49,6 +51,9 @@ class ModelFixture:
                 pass
 
             def do_POST(self):
+                if not secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + fixture.key):
+                    self.send_error(403)
+                    return
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     request = json.loads(self.rfile.read(size))
@@ -66,6 +71,7 @@ class ModelFixture:
                     self._send_json(400, {"error": {"message": "tools are not allowed in this smoke test"}})
                     return
 
+                answer, usage = (MODEL_TEXT, None) if respond is None else respond(request)
                 now = int(time.time())
                 if request.get("stream"):
                     chunks = [
@@ -76,7 +82,7 @@ class ModelFixture:
                             "model": MODEL_ID,
                             "choices": [{
                                 "index": 0,
-                                "delta": {"role": "assistant", "content": MODEL_TEXT},
+                                "delta": {"role": "assistant", "content": answer},
                                 "finish_reason": None,
                             }],
                         },
@@ -88,6 +94,8 @@ class ModelFixture:
                             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                         },
                     ]
+                    if usage:
+                        chunks[-1]["usage"] = usage
                     body = "".join("data: " + json.dumps(item) + "\n\n" for item in chunks)
                     body += "data: [DONE]\n\n"
                     encoded = body.encode("utf-8")
@@ -99,13 +107,14 @@ class ModelFixture:
                     return
 
                 self._send_json(200, {
+                    "usage": usage,
                     "id": "chatcmpl-jig-host-smoke",
                     "object": "chat.completion",
                     "created": now,
                     "model": MODEL_ID,
                     "choices": [{
                         "index": 0,
-                        "message": {"role": "assistant", "content": MODEL_TEXT},
+                        "message": {"role": "assistant", "content": answer},
                         "finish_reason": "stop",
                     }],
                 })
@@ -278,7 +287,7 @@ def main():
                 "local": {
                     "type": "openai-compat",
                     "base_url": model.base_url,
-                    "api_key": "fixture-only",
+                    "api_key": model.key,
                     "models": [{
                         "id": MODEL_ID,
                         "name": "Jig Host Smoke Fixture",

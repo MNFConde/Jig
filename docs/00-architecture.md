@@ -13,6 +13,8 @@ updated: 2026-12-15
 
 阶段 11 已提供可单独构建的 `jig-host`。本地控制端、执行会话关联和命令授权位于 `host`，私有传输和 Crush 协议各自独立。核心以 `OpenHosted` 注入外部 Agent 和验证命令执行函数。宿主使用独立数据库版本，旧入口拒绝推进。限制补丁只启用文本请求，尚未切换默认终端。见[阶段 11 验收](testing/phase11.md)。
 
+阶段 12 的单文件读取、提案校验和原子替换由 Jig 宿主负责。Crush 仍只处理文本。用量随独立执行尝试保存，核验边界见[阶段 12 验收](testing/phase12.md)。
+
 ~~~mermaid
 flowchart LR
     UI[Crush 原生 TUI] -->|工作流控制与状态| Host[Jig 工作流宿主]
