@@ -31,6 +31,10 @@ func TestEditRestart(t *testing.T) {
 	if err := os.WriteFile(path, []byte("bad"), 0640); err != nil {
 		t.Fatal(err)
 	}
+	// Set the exact starting mode even under a restrictive umask.
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile("../examples/quickstart.json")
 	if err != nil {
 		t.Fatal(err)
