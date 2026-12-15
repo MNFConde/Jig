@@ -134,7 +134,10 @@ func TestListenRejectsInsecureDirectories(t *testing.T) {
 
 	t.Run("private directory mode", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "runtime")
-		if err := os.Mkdir(dir, 0o755); err != nil {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		_, _, err := Listen(dir, http.NotFoundHandler())
