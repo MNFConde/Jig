@@ -122,6 +122,13 @@ test "$(sed -n '2p' "$BUDGET_LOG")" = "$remote_candidate"
 test "$(sed -n '4p' "$BUDGET_LOG")" = "$remote_head"
 test "$(sed -n '5p' "$BUDGET_LOG")" = "$remote_candidate"
 
+# A shallow fork may have fetched the upstream SHA only into FETCH_HEAD.
+shallow="$tmp_root/shallow"
+git clone --quiet --depth=2 "file://$remote_repo" "$shallow"
+git -C "$shallow" fetch --quiet "$tmp_root/upstream.git" candidate-branch
+"$tmp_root/tools/upgrade.sh" "$shallow" "$remote_base" HEAD "$remote_candidate" \
+  -- sh -c 'test -f fork.txt && test -f upstream.txt' > "$tmp_root/shallow.out"
+
 conflict_repo="$tmp_root/conflict"
 configure_repo "$conflict_repo"
 printf 'base\n' > "$conflict_repo/shared.txt"

@@ -79,7 +79,7 @@ def wait_until(probe, timeout=25):
     raise TimeoutError("workflow timed out")
 
 
-def exercise(root, args, model, case):
+def prepare(root, model):
     home, ws, state = (root / name for name in ("home", "workspace", "state"))
     for path in (home, ws, state):
         path.mkdir(mode=0o700)
@@ -97,6 +97,11 @@ def exercise(root, args, model, case):
     def start(*argv):
         return subprocess.Popen(argv, cwd=ws, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    return ws, state, sock, host_sock, start
+
+
+def exercise(root, args, model, case):
+    ws, state, sock, host_sock, start = prepare(root, model)
     host = None
     crush = start(args.crush.resolve(), "server", "--host", "unix://" + str(sock))
     try:

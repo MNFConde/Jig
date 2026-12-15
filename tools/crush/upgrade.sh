@@ -76,6 +76,10 @@ if [[ -z $candidate_sha ]]; then
     fi
   fi
 fi
+# Shallow clones may omit commits reachable only through FETCH_HEAD.
+if ! git -C "$trial_repo" cat-file -e "${candidate_sha}^{commit}" 2>/dev/null; then
+  git -C "$trial_repo" fetch --quiet --no-tags "$repo" "$candidate_sha"
+fi
 if ! git -C "$trial_repo" merge-base --is-ancestor "$base_sha" "$candidate_sha"; then
   printf 'CANDIDATE %s does not descend from BASE %s.\n' "$candidate_sha" "$base_sha" >&2
   exit 2
@@ -111,5 +115,5 @@ if (( $# > 0 )); then
   printf 'Running regression command in the temporary repository: '
   printf '%q ' "$@"
   printf '\n'
-  (cd -- "$trial_repo" && "$@")
+  (cd -- "$trial_repo" && JIG_TRIAL_REPO="$PWD" "$@")
 fi

@@ -11,6 +11,8 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tarfile
@@ -351,6 +353,10 @@ def main():
             if legacy_paused.get("workflow_version") != legacy_publish.get("workflow_version") or legacy_log.read_text() != "run\n":
                 raise RuntimeError("previous executable did not create a correctly bound paused session")
 
+            backup = root / "before-upgrade.db"
+            with closing(sqlite3.connect(legacy_db)) as source, closing(sqlite3.connect(backup)) as snapshot:
+                source.backup(snapshot)
+
             shutil.rmtree(install)
             install.mkdir()
             extract(args.archive.resolve(), install)
@@ -369,6 +375,18 @@ def main():
             if legacy_log.read_text() != "run\nrun\n":
                 raise RuntimeError("previous session upgrade did not preserve exactly two command side effects")
             print(f"PASS previous-version upgrade: baseline={previous_version}; candidate={candidate_version}; pinned workflow preserved; actions=2")
+
+            # Restore only for inspection. The candidate already executed step two.
+            shutil.copyfile(previous, binary)
+            restored = root / "restored.db"
+            shutil.copyfile(backup, restored)
+            if version_of(binary, install) != previous_version:
+                raise RuntimeError("rollback did not restore the previous executable")
+            recovered = run(binary, ["session", "status", "--session", legacy_id], db=restored)
+            assert_status(recovered, "paused", 2)
+            if recovered.get("workflow_version") != legacy_publish["workflow_version"] or legacy_log.read_text() != "run\nrun\n":
+                raise RuntimeError("rollback changed workflow binding or repeated an external effect")
+            print("PASS previous executable reads restored checkpoint without replay")
         else:
             print("INFO no --previous-binary supplied; replacement check used the candidate archive on both installs")
 
