@@ -2,7 +2,7 @@
 type: verification
 status: active
 summary: "阶段 T 的范围、基线、自动化证据和待验项目"
-updated: 2026-12-13
+updated: 2026-12-15
 ---
 
 # 阶段 T 验证
@@ -140,3 +140,16 @@ Linux 原生库测试需 D-Bus 和 gnome-keyring，在私有会话和临时数�
 随后提交 `5a1f57173be0a253216017d1a857420896225d91` 的三项流程全部通过：[Native core regression](https://github.com/MNFConde/Jig/actions/runs/49139154743) 的 Linux、macOS 和 Windows jobs 通过，[Native release acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154794) 的三平台候选包 jobs 通过，[Cross-system TUI acceptance](https://github.com/MNFConde/Jig/actions/runs/49139154803) 的 Linux guest 构建、Windows 和 macOS 远程客户端 jobs 通过。由此关闭阶段 9 和 T 的自动化及三平台验收。`real-model` job 本次仍为跳过状态。
 
 真实供应商交互、任务恢复及人工终端体验仍留待[阶段 16](../../todo.todo)验收，三平台自动化结果不代表这些人工或真实服务验收已完成。
+
+### 阶段 16 切换前复核
+
+手动对话作业缺少任一必需配置时应明确失败，只报告缺失的变量名。不得通过跳过测试放行。任务与中断单独验证，使用阶段 12 的合成任务和 Codex 登录态。在阶段 15 的故障探针后加 `--codex` 才会发送合成节点请求并产生真实用量。默认仍使用模拟响应。中断点在收到真实审查结果之后、交给 Crush 之前，检查显式重试和副作用次数。
+
+2026-12-15 在 main 的 `9d18572` 上[手动运行](https://github.com/MNFConde/Jig/actions/runs/49564916130/job/152614381557)。模型测试编译成功，请求步骤失败。环境与仓库均未列出上述三项密钥，不能认定已发出有效请求。管理员在 GitHub 的 `stage-t-model` 环境补齐后，运行 `gh workflow run core.yml --ref main -f real_model=true`，单独核对 real-model 作业成功。禁止将密钥写入验收记录。
+
+复跑任务时，`CRUSH` 指向阶段 13 的固定补丁二进制，`HOST` 指向同版 jig-host。在已登录 Codex 的 Linux 上执行：
+
+```sh
+python3 -Bu tools/crushprobe/coding_smoke.py "$CRUSH" "$HOST" --codex
+python3 -Bu tools/crushprobe/fault_smoke.py "$CRUSH" "$HOST" --codex
+```

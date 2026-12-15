@@ -12,7 +12,7 @@ from host_smoke import ModelFixture, request_json, stop_process
 
 def exercise(root, args, victim):
     blocked, release = threading.Event(), threading.Event()
-    case = Case(False)
+    case = Case(args.codex)
 
     def respond(req):
         result = case.respond(req)
@@ -75,7 +75,7 @@ def exercise(root, args, victim):
         sid = post("/v1/start", body)["session_id"]
         path = "/v1/sessions/" + sid
         query = path + "?workspace_id=" + workspace
-        assert blocked.wait(30), get(query)
+        assert blocked.wait(1000 if args.codex else 30), get(query)
         before = get(query)
         source = ws / "calc.py"
         written = source.stat()
@@ -92,12 +92,12 @@ def exercise(root, args, victim):
             sock.unlink(missing_ok=True)
             crush = server()
         assert post("/v1/start", body)["session_id"] == sid
-        status = wait_until(idle)
+        status = wait_until(idle, 300 if args.codex else 25)
         checkpoint = before["checkpoint_id"]
         request = dict(workspace_id=workspace, checkpoint_id=checkpoint, request_id="recover")
         if status["status"] == "ready":
             post(path + "/resume", request)
-            status = wait_until(idle)
+            status = wait_until(idle, 300 if args.codex else 25)
         assert status["status"] == "pending_confirmation", status
         assert status["checkpoint_id"] == checkpoint and status["pending_actions"] == ["agent:1:review"], status
         post(path + "/resume", dict(request, request_id="blind"), 409)
@@ -105,7 +105,7 @@ def exercise(root, args, victim):
         request.update(request_id="explicit", revision=status["revision"], action_id="agent:1:review", retry=True)
         for _ in range(2):
             post(path + "/resume", request)
-        status = wait_until(idle)
+        status = wait_until(idle, 300 if args.codex else 25)
         assert status["status"] == "paused" and status["checkpoint_id"] != checkpoint, status
         assert case.nodes.count("review") == 2 and case.nodes.count("work") == 1
         assert os.path.samestat(written, source.stat())
@@ -124,6 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("crush", type=Path)
     parser.add_argument("host", type=Path)
+    parser.add_argument("--codex", action="store_true", help="send synthetic workflow prompts to Codex (uses quota)")
     args = parser.parse_args()
     for victim in ("host", "crush"):
         with tempfile.TemporaryDirectory(prefix="j15-") as tmp:

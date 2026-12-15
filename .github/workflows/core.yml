@@ -93,5 +93,15 @@ jobs:
           JIG_REAL_MODEL_NAME: ${{ secrets.JIG_REAL_MODEL_NAME }}
           JIG_REAL_MODEL_API_KEY: ${{ secrets.JIG_REAL_MODEL_API_KEY }}
         run: |
+          missing=()
+          for key in JIG_REAL_MODEL_BASE_URL JIG_REAL_MODEL_NAME JIG_REAL_MODEL_API_KEY; do
+            if [[ -z "${!key:-}" ]]; then
+              missing+=("$key")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing stage-t-model secrets: ${missing[*]}"
+            exit 1
+          fi
           "$RUNNER_TEMP/model.test" -test.v -test.timeout=90s -test.run '^TestRealModelSmokeOptIn$' 2>&1 |
             grep -E '^--- PASS: TestRealModelSmokeOptIn '
