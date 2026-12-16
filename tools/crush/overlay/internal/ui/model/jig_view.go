@@ -82,6 +82,12 @@ func (p *jigPanel) rows(width int) []string {
 		}
 	}
 	dim, normal, focus := d.SecondaryText, d.PrimaryText, d.TitleAccent
+	if p.approvalOnly {
+		add(focus, "", "", "Jig "+shortVersion(s.ID)+" · "+s.Task)
+		add(normal, "", "", s.Prompt.Text)
+		add(dim, "", "", "Workspace · "+p.com.Workspace.WorkingDir())
+		return rows
+	}
 	if p.fault != "" {
 		add(d.TitleError, "", "", "! "+p.fault)
 	}
@@ -207,7 +213,11 @@ func (p *jigPanel) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d := t.Dialog
 	frame, content := d.View, d.Arguments.Content
 	w := max(1, min(72, area.Dx()-frame.GetHorizontalFrameSize()-content.GetHorizontalFrameSize()-2))
-	title := d.Title.Render(common.DialogTitle(t, "Jig Workflow", w, d.TitleGradFromColor, d.TitleGradToColor))
+	name := "Jig Workflow"
+	if p.approvalOnly {
+		name = "Jig · 一次性审批"
+	}
+	title := d.Title.Render(common.DialogTitle(t, name, w, d.TitleGradFromColor, d.TitleGradToColor))
 	help := dialog.JigHelp(t, p, w)
 	rows := p.rows(w)
 	var action string

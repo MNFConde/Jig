@@ -67,7 +67,7 @@ index 2019c3c..567734f 100644
  	if c.hasSession {
  		commands = append(commands, NewCommandItem(
 diff --git a/internal/ui/model/ui.go b/internal/ui/model/ui.go
-index 565354a..121d22f 100644
+index 565354a..f97b80f 100644
 --- a/internal/ui/model/ui.go
 +++ b/internal/ui/model/ui.go
 @@ -285,6 +285,7 @@ type (
@@ -98,7 +98,7 @@ index 565354a..121d22f 100644
 +		v.target.receive(v)
 +		return m, nil
 +	case jigResult:
-+		return m, m.jig.receive(v)
++		return m, m.receiveJig(v)
 +	case jigTick:
 +		if v == jigTick(m.jig.seq) {
 +			return m, m.jig.refresh(m.jig.status.ID)
@@ -108,17 +108,39 @@ index 565354a..121d22f 100644
  	var cmds []tea.Cmd
  	m.beginFrameUpdate()
  	// Update terminal capabilities
-@@ -2835,6 +2852,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
+@@ -2835,6 +2852,12 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
  		if cmd := m.openAuthenticationDialogWithMethod(msg.Provider, msg.Model, msg.ModelType, msg.UseOAuth); cmd != nil {
  			cmds = append(cmds, cmd)
  		}
++	case jigDecision:
++		m.dialog.CloseFrontDialog()
++		return m.decideJig(msg)
 +	case dialog.ActionJig:
 +		m.dialog.CloseDialog(dialog.CommandsID)
 +		return m.openJig(string(msg))
  	case dialog.ActionCmd:
  		if msg.Cmd != nil {
  			cmds = append(cmds, msg.Cmd)
-@@ -4127,6 +4147,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+@@ -4084,6 +4107,8 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+ 			case key.Matches(msg, m.keyMap.Editor.PasteText):
+ 				cmds = append(cmds, m.pasteTextFromClipboard)
+ 
++			case msg.String() == "ctrl+y" && m.canCycleJig():
++				return m.cycleJig()
+ 			case key.Matches(msg, m.keyMap.Editor.SendMessage):
+ 				if m.modeSwitching {
+ 					cmds = append(cmds, util.ReportInfo("Switching input mode, one moment..."))
+@@ -4100,6 +4125,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+ 					break
+ 				}
+ 
++				if cmd, handled := m.submitJig(value); handled {
++					return cmd
++				}
+ 				// Otherwise, send the message
+ 				m.textarea.Reset()
+ 				if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+@@ -4127,6 +4155,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
  					return tea.Batch(m.runShellCommand(value))
  				}
  
@@ -129,7 +151,7 @@ index 565354a..121d22f 100644
  				attachments := m.attachments.List()
  				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
  				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
-@@ -4770,6 +4794,9 @@ func (m *UI) ShortHelp() []key.Binding {
+@@ -4770,6 +4802,9 @@ func (m *UI) ShortHelp() []key.Binding {
  		}
  	}
  
@@ -139,3 +161,20 @@ index 565354a..121d22f 100644
  	tab := k.Tab
  	commands := k.Commands
  	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
+@@ -6305,7 +6340,7 @@ func (m *UI) renderEditorView(width int) string {
+ 	return strings.Join([]string{
+ 		attachmentsView,
+ 		m.textarea.View(),
+-		"", // margin at bottom of editor
++		m.jigEditorLine(width),
+ 	}, "\n")
+ }
+ 
+@@ -6457,6 +6492,7 @@ func (m *UI) ensureSession() (tea.Cmd, error) {
+ 	}
+ 	var cmd tea.Cmd
+ 	if newSession.ID != "" {
++		m.jig.bindChat(newSession.ID)
+ 		m.session = &newSession
+ 		cmd = m.loadSession(newSession.ID)
+ 	}

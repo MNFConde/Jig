@@ -38,16 +38,10 @@ type jigCatalogResult struct {
 	Version         string `json:"workflow_version"`
 }
 
-func (m *UI) jigChat() string {
-	if m.session != nil {
-		return m.session.ID
-	}
-	return ""
-}
 func (m *UI) jigHint() string {
 	hint := m.jig.hint()
 	if c := m.jig.catalog; c != nil {
-		if item := c.selections[m.jigChat()]; item.Version != "" {
+		if item := c.selections[m.currentSessionID()]; item.Version != "" {
 			return strings.TrimSpace("Jig " + shortVersion(item.Version) + " " + strings.TrimPrefix(hint, "Jig "))
 		}
 	}
@@ -63,10 +57,10 @@ func (m *UI) openCatalog(edit bool) tea.Cmd {
 	if p.catalog == nil {
 		c := &jigCatalog{ui: m, selections: make(map[string]jigDefinition), drafts: make(map[string]string)}
 		p.catalog = c
-		p.selected = func() string { return c.selections[m.jigChat()].Version }
+		p.selected = func() string { return c.selections[m.currentSessionID()].Version }
 	}
 	c := p.catalog
-	c.key = m.jigChat()
+	c.key = m.currentSessionID()
 	c.base = c.selections[c.key].Version
 	c.editing, c.ready, c.index, c.note = edit, false, 0, ""
 	m.dialog.OpenDialog(c)
@@ -203,6 +197,7 @@ func (c *jigCatalog) HandleMsg(msg tea.Msg) dialog.Action {
 				c.index = min(len(c.items)-1, c.index+1)
 			case "enter":
 				c.selections[c.key] = c.items[c.index]
+				c.ui.jig.route(c.key).reset()
 				return dialog.ActionClose{}
 			}
 			return nil

@@ -12,6 +12,8 @@ import (
 
 type jigTick uint64
 type jigResult struct {
+	delivery        *jigDelivery
+	acceptedID      string
 	seq             uint64
 	sessions        []jigEntry
 	status          jigStatus
@@ -19,6 +21,8 @@ type jigResult struct {
 	write, accepted bool
 }
 type jigPanel struct {
+	approvalOnly                       bool
+	routes                             map[string]*jigRoute
 	catalog                            *jigCatalog
 	selected                           func() string
 	com                                *common.Common
@@ -40,6 +44,7 @@ func (p *jigPanel) enabled(value string) bool {
 }
 func (p *jigPanel) init(c *common.Common) {
 	p.com = c
+	p.routes = make(map[string]*jigRoute)
 	p.input = textinput.New()
 	p.input.SetStyles(c.Styles.TextInput)
 	p.input.SetVirtualCursor(false)
@@ -98,7 +103,7 @@ func (p *jigPanel) run(r jigRequest) tea.Cmd {
 	}
 	p.seq++
 	p.busy = r.op != "" && r.op != "status"
-	result := jigResult{seq: p.seq, write: p.busy}
+	result := jigResult{delivery: r.delivery, seq: p.seq, write: p.busy}
 	state, dir := os.Getenv("JIG_HOST_STATE"), p.com.Workspace.WorkingDir()
 	return func() tea.Msg {
 		c, err := jigwire.Connect(state, dir)
@@ -114,6 +119,7 @@ func (p *jigPanel) run(r jigRequest) tea.Cmd {
 				return result
 			}
 			result.accepted = true
+			result.acceptedID = id
 			result.notice = "✓ Accepted"
 			if r.op == "start" {
 				result.notice = "✓ Started"

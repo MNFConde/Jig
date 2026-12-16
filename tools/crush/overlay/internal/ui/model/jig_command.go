@@ -32,6 +32,7 @@ type jigEntry struct {
 	Pending      bool
 }
 type jigRequest struct {
+	delivery                                *jigDelivery
 	version                                 string
 	op, id, arg, prompt, checkpoint, action string
 	revision                                int64

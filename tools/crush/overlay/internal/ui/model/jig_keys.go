@@ -216,6 +216,9 @@ func (p *jigPanel) ShortHelp() []key.Binding {
 		add("c", "confirm result")
 	}
 	keys = append(keys, dialog.CloseKey)
+	if p.approvalOnly {
+		return append(keys, key.NewBinding(key.WithKeys("↑/↓"), key.WithHelp("↑/↓", "scroll")))
+	}
 	if len(p.sessions) > 1 || p.mode == "start" && len(p.sessions) > 0 {
 		if len(p.options()) > 0 {
 			add("ctrl+→", "switch")

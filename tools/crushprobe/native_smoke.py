@@ -45,6 +45,8 @@ class ModelScenario:
         body = self.text(request)
         with self.lock:
             self.requests.append(request)
+            if "clarify-first" in body:
+                return "Which task should we run?", None
             if "ordinary chat sentinel" in body:
                 return CHAT_TEXT, None
             if request.get("stream") and "\nNODE=work\n" in "\n" + body:
@@ -588,6 +590,64 @@ def main():
                     "workflow control polluted the second chat")
             print("two native clients: wrong session and late answers rejected, other workflow preserved")
 
+        def check_editor():
+            tui("send-keys", "C-p")
+            type_submit("jig select")
+            panel("Custom approval", "editor version list")
+            tui("send-keys", "Down", "Enter")
+            panel("Ctrl+Y 切换 · 聊天", "chat is still default")
+            submit("clarify-first")
+            panel("Which task should we run?", "clarification in chat", 25)
+            tui("send-keys", "C-y")
+            panel("Enter 提交首步", "explicit start mode")
+            task = "ask-question editor-only"
+            type_submit(task)
+            view = panel("回答 · Which output label", "editor question", 30)
+            require("Jig Workflow" not in view, "editor opened status")
+            sid = get_host("/v1/sessions?workspace_id=" + workspace_id)["sessions"][0]["session_id"]
+            require(status(sid)["task"] == task and sid[:10] in view, "wrong input or target")
+            tui("send-keys", "C-y", "C-y")
+            panel("Enter 提交首步", "second start mode")
+            type_submit("ask-question another-run")
+            panel("回答 · Which output label", "second question", 30)
+            other = get_host("/v1/sessions?workspace_id=" + workspace_id)["sessions"][0]["session_id"]
+            require(other != sid and other[:10] in capture(), "second run not bound")
+            other_prompt = wait_prompt(other, "question")["prompt"]["prompt_id"]
+            tui("send-keys", "C-y", "C-y", "C-y")
+            panel(sid[:10] + " · 回答", "choose earlier instance", 15)
+            type_submit("blue label")
+            panel("空 Enter 查看审批", "editor approval", 25)
+            require(status(other)["prompt"]["prompt_id"] == other_prompt,
+                    "response reached wrong instance")
+            prompt = wait_prompt(sid, "approval")["prompt"]["prompt_id"]
+            type_submit("allow")
+            time.sleep(0.3)
+            require(status(sid)["prompt"]["prompt_id"] == prompt and "allow" in capture(),
+                    "plain text authorized or lost draft")
+            tui("send-keys", "C-u", "Enter")
+            panel("一次性审批", "explicit approval form")
+            panel("Run once", "command scope")
+            tui("send-keys", "Right", "Enter")
+            panel("Enter 继续", "editor pause", 30)
+            tui("send-keys", "Enter")
+            panel("空 Enter 查看审批", "continued in editor", 30)
+            tui("send-keys", "Enter")
+            panel("Run once", "second approval")
+            tui("send-keys", "Left", "Enter")
+            wait_inactive(sid, "pending_confirmation")
+            history = json.dumps(api(crush_workspace + "/sessions/" + tui_session + "/messages"))
+            require("clarify-first" in history and task not in history and "blue label" not in history,
+                    "workflow draft leaked into chat")
+            tui("send-keys", "C-p")
+            type_submit("jig select")
+            panel("解除选择", "deselect option")
+            tui("send-keys", "Up", "Enter")
+            panel("Ctrl+Y 切换 · 聊天", "deselection resets target")
+            tui("send-keys", "C-y")
+            panel(sid[:10], "deselection removes new start")
+            require("Enter 提交首步" not in capture(), "stale selection")
+            print("editor clarification, multiple runs, answer, approval, continue and deselection passed")
+
         def check_chat():
             # Plain chat remains the only thing written to this TUI session.
             before_chat = len(scenario.snapshot())
@@ -664,6 +724,7 @@ def main():
             check_resume(session_id)
             check_two_clients()
             check_chat()
+            check_editor()
         except Exception as exc:
             last_view = capture() if tmux_started else ""
             stop_process(host)
