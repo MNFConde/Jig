@@ -308,8 +308,8 @@ def main():
 
         def start_and_answer():
             tui("send-keys", "/")
-            panel("Jig Workflow", "slash opens native Jig command", 4)
-            close_panel("Jig Workflow")
+            panel("Jig Status", "slash opens native Jig command", 4)
+            close_panel("Jig Status")
             # Check malformed input before dispatching any workflow.
             type_submit("/jig invalid")
             panel("Jig usage", "invalid command diagnostic")
@@ -317,8 +317,34 @@ def main():
             require(not scenario.snapshot(), "invalid command reached the model")
             tui("send-keys", "-l", "unsent draft")
             tui("send-keys", "C-p")
-            panel("Jig Workflow", "Ctrl+P commands")
-            type_submit("jig")
+            panel("Jig Status", "Ctrl+P commands")
+            type_submit("jig define")
+            panel("基于", "load default definition")
+            tui("send-keys", "C-g", "x", "C-s")
+            panel("失败", "reject malformed workflow")
+            close_panel("失败")
+            tui("send-keys", "C-p")
+            type_submit("jig define")
+            panel("基于", "reopen draft")
+            draft = json.loads(workflow_path.read_text(encoding="utf-8"))
+            draft["steps"][0] = "Custom approval"
+            tui("send-keys", "C-g")
+            tui("set-buffer", "-b", "workflow", json.dumps(draft))
+            tui("paste-buffer", "-p", "-b", "workflow")
+            tui("send-keys", "C-t")
+            panel("校验通过", "validate workflow")
+            tui("send-keys", "C-s")
+            panel("已发布", "publish workflow")
+            close_panel("已发布")
+            tui("send-keys", "C-p")
+            type_submit("jig select")
+            panel("Custom approval", "choose new version")
+            tui("send-keys", "Down", "Enter")
+            panel("unsent draft", "selection preserved chat draft")
+            versions = get_host("/v1/workflows?workspace_id=" + workspace_id)["workflows"]
+            require(len(versions) == 2 and not scenario.snapshot(), "selection dispatched work")
+            tui("send-keys", "C-p")
+            type_submit("jig status")
             panel("New workflow", "new task input")
             close_panel("New workflow")
             panel("unsent draft", "preserved chat draft")
@@ -334,8 +360,11 @@ def main():
             session_id = index["sessions"][0]["session_id"]
             ensure_control_not_in_model()
             close_panel("Which output label")
-            panel("Jig 1/3", "workflow status hint")
+            selected = versions[0]["workflow_id"].split(":")[-1][:10]
+            panel(f"Jig {selected} 1/3", "selected workflow status hint")
 
+            require(status(session_id)["workflow_version"] == versions[0]["workflow_id"],
+                    "start did not use selected version")
             question = wait_prompt(session_id, "question")
             question_id = question["prompt"]["prompt_id"]
             status_panel = submit_status(session_id)

@@ -13,7 +13,7 @@ index 3fc676b..f30a620 100644
  		inputFilter := ui.NewFilter()
  		var env uv.Environ = os.Environ()
 diff --git a/internal/ui/dialog/commands.go b/internal/ui/dialog/commands.go
-index 2019c3c..e3706a0 100644
+index 2019c3c..567734f 100644
 --- a/internal/ui/dialog/commands.go
 +++ b/internal/ui/dialog/commands.go
 @@ -24,6 +24,8 @@ const commandInfoMaxPercent = 25
@@ -31,7 +31,7 @@ index 2019c3c..e3706a0 100644
  		case key.Matches(msg, c.keyMap.Select):
 +			if _, ok := os.LookupEnv("JIG_HOST_STATE"); ok && c.selected == SystemCommands {
 +				value := strings.TrimSpace(c.input.Value())
-+				if f := strings.Fields(value); len(f) > 1 && f[0] == "jig" {
++				if f := strings.Fields(value); len(f) > 1 && f[0] == "jig" && !jigMenuQuery(value) {
 +					return ActionJig("/" + value)
 +				}
 +			}
@@ -61,13 +61,13 @@ index 2019c3c..e3706a0 100644
  	}
  
 +	if _, ok := os.LookupEnv("JIG_HOST_STATE"); ok {
-+		commands = append([]*CommandItem{NewCommandItem(c.com.Styles, "jig", "Jig Workflow", "", ActionJig("/jig"))}, commands...)
++		commands = append(c.jigCommands(), commands...)
 +	}
  	// Only show compact command if there's an active session
  	if c.hasSession {
  		commands = append(commands, NewCommandItem(
 diff --git a/internal/ui/model/ui.go b/internal/ui/model/ui.go
-index 565354a..d430eb5 100644
+index 565354a..121d22f 100644
 --- a/internal/ui/model/ui.go
 +++ b/internal/ui/model/ui.go
 @@ -285,6 +285,7 @@ type (
@@ -89,11 +89,14 @@ index 565354a..d430eb5 100644
  	if m.state == uiOnboarding {
  		if cmd := m.openModelsDialog(); cmd != nil {
  			cmds = append(cmds, cmd)
-@@ -1098,6 +1103,15 @@ func (m *UI) loadMCPrompts() tea.Msg {
+@@ -1098,6 +1103,18 @@ func (m *UI) loadMCPrompts() tea.Msg {
  
  // Update handles updates to the UI model.
  func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 +	switch v := msg.(type) {
++	case jigCatalogResult:
++		v.target.receive(v)
++		return m, nil
 +	case jigResult:
 +		return m, m.jig.receive(v)
 +	case jigTick:
@@ -105,7 +108,7 @@ index 565354a..d430eb5 100644
  	var cmds []tea.Cmd
  	m.beginFrameUpdate()
  	// Update terminal capabilities
-@@ -2835,6 +2849,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
+@@ -2835,6 +2852,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
  		if cmd := m.openAuthenticationDialogWithMethod(msg.Provider, msg.Model, msg.ModelType, msg.UseOAuth); cmd != nil {
  			cmds = append(cmds, cmd)
  		}
@@ -115,7 +118,7 @@ index 565354a..d430eb5 100644
  	case dialog.ActionCmd:
  		if msg.Cmd != nil {
  			cmds = append(cmds, msg.Cmd)
-@@ -4127,6 +4144,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+@@ -4127,6 +4147,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
  					return tea.Batch(m.runShellCommand(value))
  				}
  
@@ -126,11 +129,11 @@ index 565354a..d430eb5 100644
  				attachments := m.attachments.List()
  				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
  				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
-@@ -4770,6 +4791,9 @@ func (m *UI) ShortHelp() []key.Binding {
+@@ -4770,6 +4794,9 @@ func (m *UI) ShortHelp() []key.Binding {
  		}
  	}
  
-+	if hint := m.jig.hint(); hint != "" {
++	if hint := m.jigHint(); hint != "" {
 +		binds = append(binds, key.NewBinding(key.WithKeys("ctrl+p"), key.WithHelp("Jig", strings.TrimPrefix(hint, "Jig "))))
 +	}
  	tab := k.Tab

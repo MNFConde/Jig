@@ -19,6 +19,8 @@ type jigResult struct {
 	write, accepted bool
 }
 type jigPanel struct {
+	catalog                            *jigCatalog
+	selected                           func() string
 	com                                *common.Common
 	local, busy, loaded, typed, folded bool
 	seq                                uint64
@@ -50,6 +52,9 @@ func (m *UI) openJig(value string) tea.Cmd {
 	p := &m.jig
 	if p.com == nil {
 		p.init(m.com)
+	}
+	if p.local && (value == "/jig define" || value == "/jig select") {
+		return m.openCatalog(value == "/jig define")
 	}
 	m.dialog.OpenDialog(p)
 	if p.busy {
@@ -87,6 +92,9 @@ func (p *jigPanel) refresh(id string) tea.Cmd { return p.run(jigRequest{id: id})
 func (p *jigPanel) run(r jigRequest) tea.Cmd {
 	if p.busy || !p.local {
 		return nil
+	}
+	if r.op == "start" && p.selected != nil {
+		r.version = p.selected()
 	}
 	p.seq++
 	p.busy = r.op != "" && r.op != "status"

@@ -2,7 +2,7 @@
 type: spec
 status: active
 summary: "版本化配置、会话恢复、事件与 CLI 的首版契约"
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 首版契约
@@ -30,7 +30,9 @@ updated: 2026-12-16
 | --- | --- |
 | GET `/v1/host` | 认证后返回 `protocol_version`（整数 1）、`workspace_id`、规范路径和能力列表。控制端核对本地目录与主版本，缺少所需能力即停止。 |
 | GET `/v1/sessions/{id}?workspace_id=…` | status 仅读已落盘状态、检查点、未决动作与允许操作。交互模式还展示当前一次性请求及最近节点。 |
-| POST `/v1/start` | JSON 必填 `workspace_id`、`request_id`、`workflow_id` 和 `task`。绑定已发布修订并创建独立流程会话。 |
+| GET `/v1/workflows` | 按 `workspace_id` 列出当前权限可用的不可变版本及步骤摘要。附加 `workflow_id` 时读取该版本 JSON。 |
+| POST `/v1/workflows/validate`、`/v1/workflows/publish` | 查询参数 `workspace_id`，请求体为工作流 JSON。校验不写入，发布复用核心编译与快照事务。同内容重试返回同一版本，失败保留编辑草稿。发布不改变宿主启动默认值、聊天选择或已有实例。 |
+| POST `/v1/start` | JSON 必填 `workspace_id`、`request_id`、`workflow_id` 和 `task`。显式选择时带 `selected=true`，否则仅接受启动默认版本。重新检查工作区策略，按完整版本绑定已发布修订并创建独立流程会话。未知版本返回 409，禁止回退到默认版本。 |
 | POST `/v1/sessions/{id}/{operation}` | JSON 必填 `workspace_id`、`request_id`、`checkpoint_id`。continue 推进暂停点，resume 核对中断现场，cancel 仅请求取消目标运行。未决动作另需指定动作 ID 与明确的确认结果或一次重试授权。 |
 
 读成功返回 200。启动、推进、取消和恢复先持久化再返回 202 和会话、请求标识。工作区内同一请求 ID 和相同参数返回原受理结果，参数冲突、检查点过期或执行会话忙返回 409。错误 JSON 仅含稳定 `code` 与脱敏 `message`。400 invalid_request、401 unauthorized、403 workspace_mismatch、404 session_not_found、409 conflict、426 unsupported_version、503 capability_unavailable。先认证再查归属。控制连接关闭只结束观察，宿主停机停止接单并保留未决意图。
@@ -45,7 +47,7 @@ updated: 2026-12-16
 
 ### 阶段 11 本地执行范围
 
-`jig-host -dir DIR -state PRIVATE -crush SOCKET -workflow FILE` 使用工作区外的独立状态目录，套接字路径必须是绝对路径。GET host 的 workflow_id 是当前发布修订。POST resume 恢复未决动作时同时给出 status 中的 `revision` 和 `action_id`（取自 `pending_actions`），搭配 `result`（核实后的非空回答字符串或命令结果对象）或 `retry=true`，不能两者兼有。未决状态只允许指定动作恢复。status 返回会话元数据、可用操作与未决键。断流核对只记录 `observation`，其值为 `unlinked_message`（有回答但无法关联运行）、`no_answer`、`unavailable` 或空字符串，不返回命令正文、原始远端错误或凭据。中断后用新请求 ID 显式 resume 核对；已受理请求的重放不会重新调度。
+`jig-host -dir DIR -state PRIVATE -crush SOCKET -workflow FILE` 使用工作区外的独立状态目录，套接字路径必须是绝对路径。GET host 的 workflow_id 是启动文件对应的默认修订。POST resume 恢复未决动作时同时给出 status 中的 `revision` 和 `action_id`（取自 `pending_actions`），搭配 `result`（核实后的非空回答字符串或命令结果对象）或 `retry=true`，不能两者兼有。未决状态只允许指定动作恢复。status 返回会话元数据、可用操作与未决键。断流核对只记录 `observation`，其值为 `unlinked_message`（有回答但无法关联运行）、`no_answer`、`unavailable` 或空字符串，不返回命令正文、原始远端错误或凭据。中断后用新请求 ID 显式 resume 核对；已受理请求的重放不会重新调度。
 
 首版只声明 text-only 能力。私有 Crush 服务须支持 GET `/v1/jig/text-only`（204），仅向 `/v1/workspaces/{id}/jig/text-only` 提交前缀为 `jig-text-v1-` 的全新 run_id。资源端在构造本次模型调用前清空工具，缺失能力不回退。每次尝试新建专用执行会话，历史由 Jig 检查点提供。普通聊天与样例审批不进入这条路径。使用可信的本地 Crush 配置和服务，工具禁用不隔离服务自身加载的项目配置、上下文或后台功能。
 
@@ -443,7 +445,7 @@ Jig 宿主按绑定定义约束节点、分支、循环、工具和子代理权�
 
 ## 阶段 16.0c · Crush 工作流交互
 
-仅配置本地 Jig 集成时注册 Jig Workflow。空输入框按 / 或 Ctrl+P 打开原生命令列表，搜索 Jig 或直接输入 jig 子命令。粘贴完整 /jig 命令仍可用。面板使用 Crush 的对话框栈、主题、输入框、按钮和帮助行。Esc 返回聊天并保留原草稿，关闭不取消任务。新增扩展状态须在下表登记。
+配置本地 Jig 集成后，16.0d.2 将原 Jig Workflow 入口拆为定义工作流、选择工作流和 Jig Status，状态面板保留以下操作。空输入框按 / 或 Ctrl+P 打开原生命令列表，搜索 Jig 或直接输入 jig 子命令。粘贴完整 /jig 命令仍可用。面板使用 Crush 的对话框栈、主题、输入框、按钮和帮助行。Esc 返回聊天并保留原草稿，关闭不取消任务。新增扩展状态须在下表登记。
 
 |状态及归属|位置与出现条件|操作、消失与再次查看|
 |---|---|---|

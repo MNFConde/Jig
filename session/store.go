@@ -306,6 +306,31 @@ func (s *Store) create(ctx context.Context, workDir, defaultVersion string, defi
 		}
 		active.String = boundVersion
 	}
+	return createSessionTx(ctx, tx, workDir, active.String)
+}
+
+// CreateVersion pins an existing snapshot without switching the active version.
+func (s *Store) CreateVersion(ctx context.Context, workDir, version string) (Session, error) {
+	if strings.TrimSpace(workDir) == "" || version == "" {
+		return Session{}, ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, databaseError("begin versioned session", err)
+	}
+	defer tx.Rollback()
+	var found int
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM workflow_snapshots WHERE version=?", version).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, databaseError("check workflow version", err)
+	}
+	return createSessionTx(ctx, tx, workDir, version)
+}
+
+func createSessionTx(ctx context.Context, tx *sql.Tx, workDir, version string) (Session, error) {
 	id, err := randomID()
 	if err != nil {
 		return Session{}, fmt.Errorf("generate session ID: %w", err)
@@ -318,14 +343,14 @@ func (s *Store) create(ctx context.Context, workDir, defaultVersion string, defi
 		ID:              id,
 		Revision:        0,
 		CheckpointID:    checkpointID,
-		WorkflowVersion: active.String,
+		WorkflowVersion: version,
 		Status:          "ready",
 		WorkDir:         workDir,
 	}
 	updatedAt := timestampNow()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions
 		(session_id, revision, checkpoint_id, workflow_version, status, work_dir, owner_token, updated_at)
-		VALUES(?, 0, ?, ?, 'ready', ?, '', ?)`, id, checkpointID, active.String, workDir, updatedAt); err != nil {
+		VALUES(?, 0, ?, ?, 'ready', ?, '', ?)`, id, checkpointID, version, workDir, updatedAt); err != nil {
 		return Session{}, databaseError("insert session", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(session_id, checkpoint_id, revision, graph, messages, status)

@@ -39,3 +39,11 @@ func OpenHosted(ctx context.Context, path string, opts HostOptions) (*Service, e
 	}
 	return &Service{store: store, agent: opts.Agent, external: true, hosted: &opts, outputs: newOutputHub()}, nil
 }
+
+// CreateHosted binds a workspace checked by its host to an immutable version.
+func (s *Service) CreateHosted(ctx context.Context, dir, version string) (session.Session, error) {
+	if s.hosted == nil {
+		return session.Session{}, session.ErrInvalid
+	}
+	return s.store.CreateVersion(ctx, dir, version)
+}

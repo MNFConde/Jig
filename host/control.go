@@ -19,6 +19,7 @@ type request struct {
 	Workspace  string          `json:"workspace_id"`
 	ID         string          `json:"request_id"`
 	Workflow   string          `json:"workflow_id,omitempty"`
+	Selected   bool            `json:"selected,omitempty"`
 	Task       string          `json:"task,omitempty"`
 	Checkpoint string          `json:"checkpoint_id,omitempty"`
 	Action     string          `json:"action_id,omitempty"`
@@ -59,6 +60,9 @@ func (h *Host) handler() http.Handler {
 			"workflow_id": h.version, "capabilities": caps,
 		})
 	})
+	mux.HandleFunc("GET /v1/workflows", h.workflows)
+	mux.HandleFunc("POST /v1/workflows/validate", h.workflows)
+	mux.HandleFunc("POST /v1/workflows/publish", h.workflows)
 	mux.HandleFunc("GET /v1/sessions", h.sessions)
 	mux.HandleFunc("GET /v1/sessions/{id}", h.status)
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
@@ -181,7 +185,7 @@ func (q request) valid(op, id string) bool {
 	if op == "start" {
 		return id == "" && q.Workflow != "" && strings.TrimSpace(q.Task) != "" && q.Checkpoint == "" && !recovery
 	}
-	if q.Checkpoint == "" || q.Task != "" || q.Workflow != "" {
+	if q.Selected || q.Checkpoint == "" || q.Task != "" || q.Workflow != "" {
 		return false
 	}
 	if op == "resume" && recovery {
@@ -209,13 +213,13 @@ func (h *Host) submit(ctx context.Context, op, id string, q request) (string, in
 	}
 	var s session.Session
 	if op == "start" {
-		if q.Workflow != h.version {
+		if _, ok := h.definition(ctx, q.Workflow); !ok || (!q.Selected && q.Workflow != h.version) {
 			return "", 409
 		}
 		if !h.available(ctx) {
 			return "", 503
 		}
-		s, err = h.service.Create(ctx, h.dir)
+		s, err = h.service.CreateHosted(ctx, h.dir, q.Workflow)
 		if err == nil {
 			s, err = h.service.Append(ctx, s.ID, s.Revision, q.Task)
 		}

@@ -32,6 +32,7 @@ type jigEntry struct {
 	Pending      bool
 }
 type jigRequest struct {
+	version                                 string
 	op, id, arg, prompt, checkpoint, action string
 	revision                                int64
 	typed                                   bool
@@ -95,6 +96,9 @@ func (r jigRequest) post(c *jigwire.Client) (string, error) {
 	case "start":
 		path = "/v1/start"
 		q["workflow_id"], q["task"] = c.WorkflowID, r.arg
+		if r.version != "" {
+			q["workflow_id"], q["selected"] = r.version, true
+		}
 	case "answer":
 		delete(q, "request_id")
 		q["prompt_id"], q["answer"] = r.prompt, r.arg

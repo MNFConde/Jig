@@ -744,3 +744,30 @@ func TestBackupDatabaseFailureLeavesNoDestination(t *testing.T) {
 		t.Fatalf("source removed: %v", err)
 	}
 }
+
+func TestExplicitVersionKeepsActiveWorkflow(t *testing.T) {
+	ctx := t.Context()
+	store, old := testStore(t)
+	if err := store.Publish(ctx, "new", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[string]error{"": ErrInvalid, "missing": ErrNotFound} {
+		if _, err := store.CreateVersion(ctx, old.WorkDir, version); !errors.Is(err, want) {
+			t.Fatalf("%q: %v", version, err)
+		}
+	}
+	pinned, err := store.CreateVersion(ctx, old.WorkDir, old.WorkflowVersion)
+	if err != nil || pinned.WorkflowVersion != old.WorkflowVersion {
+		t.Fatal(pinned, err)
+	}
+	active, err := store.Create(ctx, old.WorkDir)
+	if err != nil || active.WorkflowVersion != "new" {
+		t.Fatal(active, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateVersion(ctx, old.WorkDir, "new"); err == nil {
+		t.Fatal("closed database accepted a session")
+	}
+}

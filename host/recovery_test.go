@@ -105,6 +105,12 @@ func TestCommandPolicyAndPinnedResume(t *testing.T) {
 		t.Fatal("workflow did not change")
 	}
 	prior := f.calls.Load()
+	catalog := send(t, h, "/v1/workflows?workspace_id="+h.id, nil, 200)
+	if len(catalog["workflows"].([]any)) != 1 {
+		t.Fatal("revoked workflow still selectable")
+	}
+	q.ID, q.Selected = "revoked", true
+	send(t, h, "/v1/start", &q, 409)
 	send(t, h, "/v1/sessions/"+id+"/continue", &next, 503)
 	if f.calls.Load() != prior {
 		t.Fatal("resumed with revoked permission")
