@@ -112,7 +112,11 @@ func (p *jigPanel) rows(width int) []string {
 		}
 	}
 	if len(p.sessions) > 1 {
-		add(dim, "", "", fmt.Sprintf("Run %d of %d · Ctrl+←/→ to switch", pos, len(p.sessions)))
+		label := fmt.Sprintf("Run %d of %d · Ctrl+←/→ to switch", pos, len(p.sessions))
+		if p.nextPending() != "" {
+			label += " · Ctrl+↓ pending"
+		}
+		add(dim, "", "", label)
 	}
 	add(focus, "", "", s.summary()+" · "+s.Node)
 	if p.typed {

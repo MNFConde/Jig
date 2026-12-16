@@ -53,6 +53,10 @@ func (p *jigPanel) HandleMsg(msg tea.Msg) dialog.Action {
 		if key.Matches(k, dialog.CloseKey) {
 			return dialog.ActionClose{}
 		}
+		if k.String() == "ctrl+p" && !p.approvalOnly {
+			p.choice = 0
+			return dialog.ActionOpenDialog{DialogID: dialog.CommandsID}
+		}
 		if p.busy {
 			return nil
 		}
@@ -98,6 +102,11 @@ func (p *jigPanel) HandleMsg(msg tea.Msg) dialog.Action {
 				return nil
 			}
 			return p.switchRun(k.String() == "tab")
+		case "ctrl+down":
+			if id := p.nextPending(); id != "" {
+				return p.selectRun(id)
+			}
+			return nil
 		case "ctrl+right", "ctrl+left":
 			return p.switchRun(k.String() == "ctrl+right")
 		case "left", "right":
@@ -146,9 +155,23 @@ func (p *jigPanel) switchRun(next bool) dialog.Action {
 	} else {
 		i += len(p.sessions) - 1
 	}
+	return p.selectRun(p.sessions[i%len(p.sessions)].ID)
+}
+
+func (p *jigPanel) nextPending() string {
+	current := slices.IndexFunc(p.sessions, func(e jigEntry) bool { return e.ID == p.status.ID })
+	for offset := range p.sessions {
+		e := p.sessions[(current+1+offset)%len(p.sessions)]
+		if e.ID != p.status.ID && (e.Pending || e.Status == "pending_confirmation") {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func (p *jigPanel) selectRun(id string) dialog.Action {
 	p.setMode("")
 	p.notice, p.typed, p.offset = "", false, 0
-	id := p.sessions[i%len(p.sessions)].ID
 	p.loaded = false
 	p.status = jigStatus{ID: id}
 	return dialog.ActionCmd{Cmd: p.refresh(id)}
@@ -218,6 +241,10 @@ func (p *jigPanel) ShortHelp() []key.Binding {
 	keys = append(keys, dialog.CloseKey)
 	if p.approvalOnly {
 		return append(keys, key.NewBinding(key.WithKeys("↑/↓"), key.WithHelp("↑/↓", "scroll")))
+	}
+	add("ctrl+p", "commands")
+	if p.nextPending() != "" {
+		add("ctrl+↓", "pending")
 	}
 	if len(p.sessions) > 1 || p.mode == "start" && len(p.sessions) > 0 {
 		if len(p.options()) > 0 {

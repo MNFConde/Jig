@@ -62,7 +62,14 @@ func (m *UI) openJig(value string) tea.Cmd {
 	if p.local && (value == "/jig define" || value == "/jig select") {
 		return m.openCatalog(value == "/jig define")
 	}
-	m.dialog.OpenDialog(p)
+	if m.dialog.ContainsDialog(p.ID()) {
+		m.dialog.BringToFront(p.ID())
+		if value == "/jig" {
+			return nil
+		}
+	} else {
+		m.dialog.OpenDialog(p)
+	}
 	if p.busy {
 		return nil
 	}
