@@ -144,3 +144,42 @@ Linux 隔离副本运行 make check-go 和 make check-coverage 通过，业务�
 2026-12-17 在 Linux 运行 native_smoke.py，使用真实补丁版 Crush、tmux 按键、交互宿主与本地模拟模型。通过正常聊天澄清、仅首步文本启动、两个同时提问的实例间切换、回答、显式审批、暂停继续、解除选择及既有 /jig 回归。调用文本和回答未写入普通聊天历史。TestJig 覆盖跨聊天延迟回执、完成解绑、过期提问与审批、断线草稿保护。真实供应商、子代理事件与最终输出尚未在此步骤验收。
 
 固定版本 4699531 重新应用两份补丁及覆盖层，与测试构建源码一致。budget.py 通过，已有文件 6/10，增删 76/500 行，较上一步增加 11 行。补丁文本的上下文保留 Git 空格前缀和上游缩进，应用后的源码通过 git diff --check。隔离副本沿用 GOFLAGS=-buildvcs=false，make check-go 和 make check-coverage 通过，业务覆盖率前后均为 83.4%，不统计 Crush 覆盖层和 Python 终端脚本。
+
+## 阶段 16.0d.4 至 16.0d.6 分层回归
+
+2026-12-17 在 Linux、Go 1.27.4、Crush `46995314` 上分层验证。以下**不是**原生终端与真实模型的联合验收；三个步骤继续保留待办。接口、凭据与展示范围见[对话事件契约](../10-contracts.md#160d4-对话事件)。
+
+- **宿主和执行记录**：`TestChatChildAttemptAndRecovery` 阻塞实际分发入口，检查运行标识、失败待核对和显式重试的新标识。`TestChatChildApprovedFileWithOptionalReply` 验证澄清、单次授权、受控文件和可选后续回复。另测仅回复、缺失分发证据、错误页、跨实例凭据和重启分页。模型调用使用替身，未让模型自行派生子代理。
+- **原生 UI 模型**：`TestJigTimeline` 组检查延迟回执、前后台切换、重连重放、卡片原位更新及重载。按原刷新节奏每次至多多读一页，无变化不读。修复了相同状态下后台修订号变化漏读、重复回执重复绑定两个问题。`TestJigStatus` 组通过真实按键处理函数测试 Ctrl+P 叠放、Esc 退层、焦点及草稿，Ctrl+↓ 只读轮转待办。宿主响应使用测试数据。
+- **双定义**：`TestChatTwoDefinitionsAcrossRestart` 不依赖状态面板，进程内调用与编辑器相同的宿主 HTTP 接口。工作区同时运行 quickstart 和 two-step，后者把示例命令替换为白名单内的绝对路径 echo。真实引擎、SQLite、命令、宿主重启，模型替身。验证两步循环、完成分支、命令并发审批首答生效、错实例拒绝、重发启动不分叉、重启后按各自游标补读、命令原文不外发。与独立的 `TestTimelineRequiresSingleBearer` 一起连续通过十轮。
+- **预算**：既有上游文件仍为 6/10、累计增删 76/500 行。相对 Jig `f11db7f` 未改两份补丁、上游原文件、Agent 或数据库。Jig 覆盖层生产代码 +284/-6，测试 +265；统计不计入既有上游文件预算。
+
+### 复跑本轮分层检查
+
+在 Jig 仓库根目录执行。正式验收仍需不带跳过条件的 `make check-go` 及 `make check-coverage`。
+
+```bash
+export GOFLAGS=-buildvcs=false
+go vet ./...
+go test -race -count=1 ./host ./host/local -run 'Test(Chat|SessionIndex|TimelineRequiresSingleBearer|InteractionIsolation|DurableRecovery|InteractiveCommand)'
+skip='^(TestServeRestart|TestListenAuthenticatesAndCleansUp|TestDialTransportUsesOnlyValidatedUnixSocket|TestDialTransportRejectsSymlinkAndUnprivateDirectory)$'
+packages=$(go list $(sed -n 's/^BUSINESS_PACKAGE_PATTERNS ?= //p' Makefile) | paste -sd, -)
+out=$(mktemp -d)
+go test -count=1 -coverpkg="$packages" -coverprofile="$out/jig.out" -skip "$skip" ./...
+go tool cover -func="$out/jig.out" | tail -1
+```
+
+在按构建脚本应用补丁及覆盖层的固定版本 Crush 根目录执行：
+
+```bash
+out=$(mktemp -d)
+go test -count=3 -run '^TestJig|^TestPermission|^TestQuestion' ./internal/ui/model
+go test -count=1 -run '^TestJig' -coverprofile="$out/ui.out" ./internal/ui/model
+awk '$1 ~ /\/model\/jig[^/]*.go:/ {n+=$2;if($3>0)c+=$2}END{print c,n,100*c/n}' "$out/ui.out"
+go vet ./internal/ui/model
+go build -o "$out/crush" .
+```
+
+在基线与本轮末次完整 `make check-coverage` 中，以上四个用例均报 `listen unix ... socket: operation not permitted`，无其他失败。测试和默认门禁未放宽。相同业务包、相同四项排除、去重语句块统计，基线 7450/9081（82.0394%），本轮 7550/9165（82.3786%）。新宿主 child.go、timeline.go 语句均覆盖。独立的覆盖层口径只统计 UI model 下的 jig*.go，396/777（50.9653%）提升至 560/922（60.7375%），不是整个 Crush 的覆盖率。
+
+**尚待验证**：可用 Unix socket 和 tmux 的主机上重跑完整检查、host_smoke.py 与 native_smoke.py，联调两种定义从真实 Enter 到原聊天的展示、断线恢复、真实供应商及更多受支持定义。尚未产出或发布集成安装包，不切换默认入口。
