@@ -307,18 +307,34 @@ def main():
             return info
 
         def start_and_answer():
+            tui("send-keys", "/")
+            panel("Jig Workflow", "slash opens native Jig command", 4)
+            close_panel("Jig Workflow")
             # Check malformed input before dispatching any workflow.
             type_submit("/jig invalid")
             panel("Jig usage", "invalid command diagnostic")
             close_panel("Jig usage")
             require(not scenario.snapshot(), "invalid command reached the model")
-            submit("/jig start ask-question native smoke")
-            started = panel("Jig started ", "start panel")
-            sid_match = re.search(r"Jig started ([0-9a-f]{32})", started)
-            require(sid_match is not None, f"start panel omitted a 32-digit session ID: {started!r}")
-            session_id = sid_match.group(1)
+            tui("send-keys", "-l", "unsent draft")
+            tui("send-keys", "C-p")
+            panel("Jig Workflow", "Ctrl+P commands")
+            type_submit("jig")
+            panel("New workflow", "new task input")
+            close_panel("New workflow")
+            panel("unsent draft", "preserved chat draft")
+            tui("send-keys", "C-u")
+            wait_until(lambda: "unsent draft" not in capture(), "clear draft", timeout=4)
+            type_submit("/jig")
+            panel("New workflow", "slash selection")
+            type_submit("ask-question native smoke 中文")
+            question_view = panel("Which output label", "automatic question refresh", 30)
+            require(all(x in question_view for x in ("├─", "│  └─", "1/3", "Your answer", "中文")),
+                    f"missing workflow hierarchy or action: {question_view}")
+            index = get_host("/v1/sessions?workspace_id=" + workspace_id)
+            session_id = index["sessions"][0]["session_id"]
             ensure_control_not_in_model()
-            close_panel("Jig started")
+            close_panel("Which output label")
+            panel("Jig 1/3", "workflow status hint")
 
             question = wait_prompt(session_id, "question")
             question_id = question["prompt"]["prompt_id"]
@@ -347,7 +363,11 @@ def main():
             require(f"question {question_id}" in status_panel,
                     "restarted client did not find the same pending question")
             close_panel(f"Jig status {session_id}")
-            answer(session_id, question_id, "Use green output", "clarification")
+            type_submit("/jig")
+            panel("Your answer", "question input without ID")
+            type_submit("Use green output")
+            panel("Replace once", "automatic file approval", 30)
+            close_panel("Replace once")
             duplicate = request_json(
                 host_socket, token_path.read_text(encoding="utf-8").strip(), "POST",
                 "/v1/sessions/" + session_id + "/answer",
@@ -371,7 +391,14 @@ def main():
             status_panel = submit_status(session_id)
             require(f"approval {approval_id}" in status_panel, "reopened panel lost the file approval")
             close_panel(f"Jig status {session_id}")
-            answer(session_id, approval_id, "allow", "file approval")
+            type_submit("/jig")
+            panel("Replace once", "keyboard approval")
+            tui("send-keys", "Enter")
+            time.sleep(0.2)
+            require(status(session_id)["prompt"]["prompt_id"] == approval_id, "implicit permission")
+            tui("send-keys", "Right", "Enter")
+            panel("Run once", "keyboard approval advanced", 30)
+            close_panel("Run once")
             wait_until(lambda: source_path.read_text(encoding="utf-8") == "# approved\n", "file replacement")
 
             approval = wait_prompt(session_id, "approval")
@@ -381,7 +408,11 @@ def main():
             require(f"approval {command_approval_id}" in status_panel, "command approval ID missing")
             require("Run once" in status_panel, f"command approval scope missing: {status_panel!r}")
             close_panel(f"Jig status {session_id}")
-            answer(session_id, command_approval_id, "allow", "first command")
+            type_submit("/jig")
+            panel("Run once", "command approval without ID")
+            tui("send-keys", "Right", "Enter")
+            panel("Paused", "automatic pause refresh", 30)
+            close_panel("Jig Workflow")
             wait_inactive(session_id, "paused")
             require(marker_log.read_text(encoding="utf-8").splitlines() == ["ran"],
                     "approved command did not run exactly once")
@@ -418,10 +449,11 @@ def main():
         def check_resume(session_id):
             # Continue and resume are separately exercised. The final approval
             # is denied and must leave the command side effect unchanged.
-            submit(f"/jig continue {session_id}")
-            accepted = panel(f"Jig accepted {session_id}", "continue acknowledgement")
-            require("Jig accepted " + session_id in accepted, f"continue was not accepted: {accepted!r}")
-            close_panel(f"Jig accepted {session_id}")
+            type_submit("/jig")
+            panel("enter continue", "continue without ID")
+            tui("send-keys", "Enter")
+            panel("Run once", "second command approval", 30)
+            close_panel("Run once")
             approval = wait_prompt(session_id, "approval")
             status_panel = submit_status(session_id)
             require(f"approval {approval['prompt']['prompt_id']}" in status_panel,
@@ -486,6 +518,11 @@ def main():
             require(f"approval {approval['prompt']['prompt_id']}" in status_panel,
                     "cancel target approval omitted prompt ID")
             close_panel(f"Jig status {cancel_session}")
+            type_submit("/jig")
+            panel("cancel-smoke", "latest selected workflow")
+            tui("send-keys", "C-Right")
+            panel("deny-file-edit", "switch without ID")
+            close_panel("Jig Workflow")
             submit(f"/jig answer {cancel_session} {deny_prompt} allow")
             panel("HTTP 409", "cross-session answer rejected")
             close_panel("HTTP 409")
@@ -599,11 +636,12 @@ def main():
             check_two_clients()
             check_chat()
         except Exception as exc:
+            last_view = capture() if tmux_started else ""
             stop_process(host)
             stop_process(crush)
             crush_output = crush_log_path.read_text(encoding="utf-8", errors="replace")[-8000:]
             host_output = host_log_path.read_text(encoding="utf-8", errors="replace")[-8000:]
-            details = [str(exc)]
+            details = [str(exc), last_view]
             if host_output:
                 details.append("--- jig-host log ---\n" + host_output)
             if crush_output:

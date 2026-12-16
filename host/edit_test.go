@@ -80,6 +80,39 @@ func TestEditRestart(t *testing.T) {
 	}
 }
 
+func TestEditApprovalShowsByteCountsAndBoundedPreviews(t *testing.T) {
+	dir, state := privateRoot(t), privateRoot(t)
+	path := filepath.Join(dir, "calc.py")
+	before := strings.Repeat("a", 1024) + "do not include this tail"
+	if err := os.WriteFile(path, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../examples/quickstart.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &editor{}
+	h, err := openMode(t.Context(), dir, state, data, nil, func() remote { return client }, editPolicy{"calc.py", "work"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	start := startRequest(h)
+	id := send(t, h, "/v1/start", &start, 202)["session_id"].(string)
+	awaitPrompt(t, h, id, "approval")
+	h.mu.Lock()
+	text := h.jobs[id].prompt.Text
+	h.mu.Unlock()
+	if !strings.Contains(text, "Before: 1048 bytes") || !strings.Contains(text, "After: 5 bytes") ||
+		!strings.Contains(text, strings.Repeat("a", 32)) || !strings.Contains(text, "fixed") {
+		t.Fatalf("approval prompt omitted counts or previews: %q", text)
+	}
+	if strings.Contains(text, strings.Repeat("a", 257)) || strings.Contains(text, "do not include this tail") || len(text) > 1024 {
+		t.Fatalf("approval preview was not bounded: %d bytes", len(text))
+	}
+}
+
 func TestEditDenials(t *testing.T) {
 	dir := privateRoot(t)
 	path := filepath.Join(dir, "calc.py")

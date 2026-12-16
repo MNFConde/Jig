@@ -12,8 +12,62 @@ index 3fc676b..f30a620 100644
  
  		inputFilter := ui.NewFilter()
  		var env uv.Environ = os.Environ()
+diff --git a/internal/ui/dialog/commands.go b/internal/ui/dialog/commands.go
+index 2019c3c..e3706a0 100644
+--- a/internal/ui/dialog/commands.go
++++ b/internal/ui/dialog/commands.go
+@@ -24,6 +24,8 @@ const commandInfoMaxPercent = 25
+ // CommandsID is the identifier for the commands dialog.
+ const CommandsID = "commands"
+ 
++type ActionJig string
++
+ // CommandType represents the type of commands being displayed.
+ type CommandType uint
+ 
+@@ -200,6 +202,12 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
+ 			}
+ 			c.list.ScrollToSelected()
+ 		case key.Matches(msg, c.keyMap.Select):
++			if _, ok := os.LookupEnv("JIG_HOST_STATE"); ok && c.selected == SystemCommands {
++				value := strings.TrimSpace(c.input.Value())
++				if f := strings.Fields(value); len(f) > 1 && f[0] == "jig" {
++					return ActionJig("/" + value)
++				}
++			}
+ 			if selectedItem := c.list.SelectedItem(); selectedItem != nil {
+ 				if item, ok := selectedItem.(*CommandItem); ok && item != nil {
+ 					return item.Action()
+@@ -224,7 +232,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
+ 			c.input, cmd = c.input.Update(msg)
+ 			value := c.input.Value()
+ 			if value != prevValue {
+-				c.list.SetFilter(value)
++				c.list.SetFilter(c.jigFilter(value))
+ 				c.list.ScrollToTop()
+ 				c.list.SetSelected(0)
+ 			}
+@@ -437,7 +445,7 @@ func (c *Commands) rebuildCommandItems() {
+ 	c.setCommandItems(c.selected)
+ 	if filter != "" {
+ 		c.input.SetValue(filter)
+-		c.list.SetFilter(filter)
++		c.list.SetFilter(c.jigFilter(filter))
+ 	}
+ 	if prevID != "" {
+ 		for i, it := range c.list.FilteredItems() {
+@@ -458,6 +466,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
+ 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
+ 	}
+ 
++	if _, ok := os.LookupEnv("JIG_HOST_STATE"); ok {
++		commands = append([]*CommandItem{NewCommandItem(c.com.Styles, "jig", "Jig Workflow", "", ActionJig("/jig"))}, commands...)
++	}
+ 	// Only show compact command if there's an active session
+ 	if c.hasSession {
+ 		commands = append(commands, NewCommandItem(
 diff --git a/internal/ui/model/ui.go b/internal/ui/model/ui.go
-index 565354a..3ef323e 100644
+index 565354a..d430eb5 100644
 --- a/internal/ui/model/ui.go
 +++ b/internal/ui/model/ui.go
 @@ -285,6 +285,7 @@ type (
@@ -24,70 +78,61 @@ index 565354a..3ef323e 100644
  	com          *common.Common
  	session      *session.Session
  	sessionFiles []SessionFile
-@@ -1098,6 +1099,9 @@ func (m *UI) loadMCPrompts() tea.Msg {
+@@ -848,6 +849,10 @@ func (m *UI) SetProgram(program *tea.Program) {
+ // Init initializes the UI model.
+ func (m *UI) Init() tea.Cmd {
+ 	var cmds []tea.Cmd
++	if m.jig.local && jigConfigured() {
++		m.jig.init(m.com)
++		cmds = append(cmds, m.jig.refresh(""))
++	}
+ 	if m.state == uiOnboarding {
+ 		if cmd := m.openModelsDialog(); cmd != nil {
+ 			cmds = append(cmds, cmd)
+@@ -1098,6 +1103,15 @@ func (m *UI) loadMCPrompts() tea.Msg {
  
  // Update handles updates to the UI model.
  func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-+	if m.jig.handle(msg) {
++	switch v := msg.(type) {
++	case jigResult:
++		return m, m.jig.receive(v)
++	case jigTick:
++		if v == jigTick(m.jig.seq) {
++			return m, m.jig.refresh(m.jig.status.ID)
++		}
 +		return m, nil
 +	}
  	var cmds []tea.Cmd
  	m.beginFrameUpdate()
  	// Update terminal capabilities
-@@ -4127,6 +4131,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+@@ -2835,6 +2849,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
+ 		if cmd := m.openAuthenticationDialogWithMethod(msg.Provider, msg.Model, msg.ModelType, msg.UseOAuth); cmd != nil {
+ 			cmds = append(cmds, cmd)
+ 		}
++	case dialog.ActionJig:
++		m.dialog.CloseDialog(dialog.CommandsID)
++		return m.openJig(string(msg))
+ 	case dialog.ActionCmd:
+ 		if msg.Cmd != nil {
+ 			cmds = append(cmds, msg.Cmd)
+@@ -4127,6 +4144,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
  					return tea.Batch(m.runShellCommand(value))
  				}
  
 +				if m.jig.enabled(value) {
 +					m.historyReset()
-+					return m.jig.submit(value, m.com.Workspace.WorkingDir())
++					return tea.Batch(append(cmds, m.openJig(value))...)
 +				}
  				attachments := m.attachments.List()
  				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
  				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
-@@ -4208,7 +4216,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
- 				if cmd != nil {
- 					cmds = append(cmds, cmd)
- 				}
--			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "":
-+			case key.Matches(msg, m.keyMap.Editor.Commands) && m.textarea.Value() == "" && jigSlashShortcut():
- 				if cmd := m.openCommandsDialog(); cmd != nil {
- 					cmds = append(cmds, cmd)
- 				}
-@@ -4684,6 +4692,10 @@ func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
- func (m *UI) View() tea.View {
- 	var v tea.View
- 	v.AltScreen = true
-+	if m.jig.text != "" {
-+		v.Content = m.jig.view(m.width, m.height)
-+		return v
-+	}
- 	if !m.isTransparent {
- 		v.BackgroundColor = m.com.Styles.Background
+@@ -4770,6 +4791,9 @@ func (m *UI) ShortHelp() []key.Binding {
+ 		}
  	}
-@@ -4773,7 +4785,11 @@ func (m *UI) ShortHelp() []key.Binding {
+ 
++	if hint := m.jig.hint(); hint != "" {
++		binds = append(binds, key.NewBinding(key.WithKeys("ctrl+p"), key.WithHelp("Jig", strings.TrimPrefix(hint, "Jig "))))
++	}
  	tab := k.Tab
  	commands := k.Commands
  	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
--		commands.SetHelp("/ or ctrl+p", "commands")
-+		if jigSlashShortcut() {
-+			commands.SetHelp("/ or ctrl+p", "commands")
-+		} else {
-+			commands.SetHelp("ctrl+p", "commands")
-+		}
- 	}
- 
- 	switch m.state {
-@@ -4903,7 +4919,11 @@ func (m *UI) FullHelp() [][]key.Binding {
- 	hasSession := m.hasSession()
- 	commands := k.Commands
- 	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
--		commands.SetHelp("/ or ctrl+p", "commands")
-+		if jigSlashShortcut() {
-+			commands.SetHelp("/ or ctrl+p", "commands")
-+		} else {
-+			commands.SetHelp("ctrl+p", "commands")
-+		}
- 	}
- 
- 	switch m.state {

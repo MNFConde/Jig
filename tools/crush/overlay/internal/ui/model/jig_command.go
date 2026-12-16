@@ -1,7 +1,8 @@
 package model
 
 import (
-	"fmt"
+	"encoding/json"
+	"errors"
 	"strings"
 	"unicode"
 
@@ -9,41 +10,31 @@ import (
 	"github.com/google/uuid"
 )
 
-type jigStatus struct {
-	ID                                                  string `json:"session_id"`
-	Workflow                                            string `json:"workflow_version"`
-	Checkpoint                                          string `json:"checkpoint_id"`
-	Status, Node, Verification, Diagnostic, Observation string
-	Step                                                int
-	Active                                              bool
-	Operations                                          []string
-	Pending                                             []string `json:"pending_actions"`
-	Prompt                                              *struct {
-		ID         string `json:"prompt_id"`
-		Kind, Text string
-	}
+type jigPrompt struct {
+	ID         string `json:"prompt_id"`
+	Kind, Text string
 }
-
-func (s jigStatus) render(dir string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Jig status %s\n%s · active=%t · step %d · node %q\nWorkspace %q\nWorkflow %s\nOperations %s", s.ID, s.Status, s.Active, s.Step, s.Node, dir, s.Workflow, strings.Join(s.Operations, " "))
-	if p := s.Prompt; p != nil {
-		hint := "<answer>"
-		if p.Kind == "approval" {
-			hint = "allow|deny"
-		}
-		fmt.Fprintf(&b, "\n%s %s\n%q\n/jig answer %s %s %s", p.Kind, p.ID, p.Text, s.ID, p.ID, hint)
-	}
-	if len(s.Pending) > 0 {
-		fmt.Fprintf(&b, "\nPending %q %q · inspect before host confirm/retry", s.Pending, s.Observation)
-	}
-	if s.Diagnostic != "" {
-		fmt.Fprintf(&b, "\nDiagnostic %q", s.Diagnostic)
-	}
-	if s.Verification != "" {
-		fmt.Fprintf(&b, "\nLast check %q", s.Verification)
-	}
-	return b.String()
+type jigStatus struct {
+	ID                                                        string `json:"session_id"`
+	Workflow                                                  string `json:"workflow_version"`
+	Checkpoint                                                string `json:"checkpoint_id"`
+	Status, Task, Node, Verification, Diagnostic, Observation string
+	Step                                                      int
+	Revision                                                  int64
+	Active                                                    bool
+	Steps, Operations                                         []string
+	Pending                                                   []string `json:"pending_actions"`
+	Prompt                                                    *jigPrompt
+}
+type jigEntry struct {
+	ID           string `json:"session_id"`
+	Task, Status string
+	Pending      bool
+}
+type jigRequest struct {
+	op, id, arg, prompt, checkpoint, action string
+	revision                                int64
+	typed                                   bool
 }
 
 func word(v string) (string, string) {
@@ -55,55 +46,86 @@ func word(v string) (string, string) {
 	return v[:i], strings.TrimSpace(v[i:])
 }
 
-const jigHelp = "Jig usage\n/jig start <task>\n/jig status|continue|resume|cancel <session>\n/jig answer <session> <prompt> <answer>"
+const jigHelp = "Jig usage · /jig start <task> · /jig status|continue|resume|cancel <session> · /jig answer <session> <prompt> <answer>"
 
-func jigCommand(c *jigwire.Client, value, dir string) string {
-	op, args := word(strings.TrimPrefix(value, "/jig"))
-	id, tail := word(args)
-	path := "/v1/sessions/" + id
-	q := map[string]string{"workspace_id": c.WorkspaceID, "request_id": uuid.NewString()}
-	var s jigStatus
-	label := "accepted"
+func validJigID(id string) bool { return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" }
+
+func parseJig(value string) (jigRequest, bool) {
+	_, line := word(value)
+	op, args := word(line)
+	r := jigRequest{op: op, typed: true}
 	if op == "start" {
-		if args == "" {
-			return jigHelp
+		r.arg = args
+		return r, args != ""
+	}
+	id, tail := word(args)
+	r.id = id
+	if !validJigID(id) {
+		return r, false
+	}
+	switch op {
+	case "answer":
+		r.prompt, r.arg = word(tail)
+		return r, r.prompt != "" && r.arg != ""
+	case "status", "continue", "resume", "cancel":
+		return r, tail == ""
+	}
+	return r, false
+}
+
+func jigGet(c *jigwire.Client, id string) (jigStatus, error) {
+	var s jigStatus
+	if !validJigID(id) {
+		return s, errors.New("invalid session")
+	}
+	if err := c.Do("GET", "/v1/sessions/"+id+"?workspace_id="+c.WorkspaceID, nil, &s); err != nil {
+		return s, err
+	}
+	if s.ID != id || s.Checkpoint == "" {
+		return s, errors.New("invalid status")
+	}
+	return s, nil
+}
+
+// Interactive writes use the checkpoint that was actually displayed.
+func (r jigRequest) post(c *jigwire.Client) (string, error) {
+	path := "/v1/sessions/" + r.id + "/" + r.op
+	q := map[string]any{"workspace_id": c.WorkspaceID, "request_id": uuid.NewString()}
+	switch r.op {
+	case "start":
+		path = "/v1/start"
+		q["workflow_id"], q["task"] = c.WorkflowID, r.arg
+	case "answer":
+		delete(q, "request_id")
+		q["prompt_id"], q["answer"] = r.prompt, r.arg
+	default:
+		if r.typed {
+			s, err := jigGet(c, r.id)
+			if err != nil {
+				return "", err
+			}
+			r.checkpoint = s.Checkpoint
 		}
-		path, label = "/v1/start", "started"
-		q["workflow_id"], q["task"] = c.WorkflowID, args
-	} else {
-		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
-			return jigHelp
+		q["checkpoint_id"] = r.checkpoint
+		if r.action != "" {
+			path = "/v1/sessions/" + r.id + "/resume"
+			q["action_id"], q["revision"] = r.action, r.revision
+			if r.op == "retry" {
+				q["retry"] = true
+			} else {
+				if !json.Valid([]byte(r.arg)) || strings.TrimSpace(r.arg) == "null" {
+					return "", errors.New("expected a verified JSON result")
+				}
+				q["result"] = json.RawMessage(r.arg)
+			}
 		}
-		switch op {
-		case "answer":
-			prompt, a := word(tail)
-			if prompt == "" || a == "" {
-				return jigHelp
-			}
-			delete(q, "request_id")
-			q["prompt_id"], q["answer"] = prompt, a
-		case "status", "continue", "resume", "cancel":
-			if tail != "" {
-				return jigHelp
-			}
-			if err := c.Do("GET", path+"?workspace_id="+c.WorkspaceID, nil, &s); err != nil {
-				return "Jig status failed · " + err.Error()
-			}
-			if s.ID != id || s.Checkpoint == "" {
-				return "Jig invalid status"
-			}
-			if op == "status" {
-				return s.render(dir)
-			}
-			q["checkpoint_id"] = s.Checkpoint
-		default:
-			return jigHelp
-		}
-		path += "/" + op
 	}
 	var result jigStatus
 	if err := c.Do("POST", path, q, &result); err != nil {
-		return "Jig request failed · " + err.Error() + " · check status before retry"
+		return "", err
 	}
-	return "Jig " + label + " " + result.ID + "\n/jig status " + result.ID
+	if !validJigID(result.ID) || (r.id != "" && result.ID != r.id) {
+		return "", errors.New("invalid acknowledgement")
+	}
+	return result.ID, nil
 }

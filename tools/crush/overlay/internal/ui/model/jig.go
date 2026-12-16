@@ -2,75 +2,183 @@ package model
 
 import (
 	"os"
-	"strings"
+	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/jigwire"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/crush/internal/ui/common"
 )
 
-type jigResult string
+type jigTick uint64
+type jigResult struct {
+	seq             uint64
+	sessions        []jigEntry
+	status          jigStatus
+	notice, fault   string
+	write, accepted bool
+}
 type jigPanel struct {
-	local, busy bool
-	text        string
-	offset      int
+	com                                *common.Common
+	local, busy, loaded, typed, folded bool
+	seq                                uint64
+	status                             jigStatus
+	sessions                           []jigEntry
+	notice, fault, mode                string
+	input                              textinput.Model
+	offset, choice                     int
+	drafts                             map[string]string
 }
 
 func (m *UI) EnableLocalJig() { m.jig.local = true }
+func jigConfigured() bool     { _, ok := os.LookupEnv("JIG_HOST_STATE"); return ok }
 func (p *jigPanel) enabled(value string) bool {
-	f := strings.Fields(value)
-	return !jigSlashShortcut() && len(f) > 0 && f[0] == "/jig"
+	first, _ := word(value)
+	return jigConfigured() && first == "/jig"
 }
-func (p *jigPanel) submit(value, dir string) tea.Cmd {
-	p.text = "Jig connecting…"
-	p.busy = true
-	local, state := p.local, os.Getenv("JIG_HOST_STATE")
-	return func() tea.Msg {
-		if !local {
-			return jigResult("Jig requires a local Unix workspace")
-		}
-		c, err := jigwire.Connect(state, dir)
-		if err != nil {
-			return jigResult("Jig unavailable · " + err.Error())
-		}
-		return jigResult(jigCommand(c, value, dir))
-	}
+func (p *jigPanel) init(c *common.Common) {
+	p.com = c
+	p.input = textinput.New()
+	p.input.SetStyles(c.Styles.TextInput)
+	p.input.SetVirtualCursor(false)
+	p.input.Focus()
+	p.drafts = make(map[string]string)
 }
-func (p *jigPanel) handle(msg tea.Msg) bool {
-	if result, ok := msg.(jigResult); ok {
-		p.text, p.busy, p.offset = string(result), false, 0
-		return true
+func (p *jigPanel) ID() string { return "jig-workflow" }
+
+func (m *UI) openJig(value string) tea.Cmd {
+	p := &m.jig
+	if p.com == nil {
+		p.init(m.com)
 	}
-	if p.text == "" {
-		return false
+	m.dialog.OpenDialog(p)
+	if p.busy {
+		return nil
 	}
-	switch k := msg.(type) {
-	case tea.KeyPressMsg:
-		switch k.String() {
-		case "esc":
-			if !p.busy {
-				p.text = ""
-				p.offset = 0
-			}
-		case "down":
-			p.offset++
-		case "up":
-			p.offset = max(0, p.offset-1)
+	p.offset, p.choice, p.notice, p.typed = 0, 0, "", false
+	p.setMode("")
+	if !p.local {
+		p.fault = "Jig requires a local Unix workspace"
+		return nil
+	}
+	if value == "/jig" {
+		// Make the field usable immediately while revalidating its prompt.
+		if p.loaded && p.status.ID == "" {
+			p.setMode("start")
 		}
-		return true
-	case tea.MouseMsg, tea.PasteMsg, tea.KeyReleaseMsg:
-		return true
+		if p.status.Prompt != nil && p.status.Prompt.Kind == "question" {
+			p.setMode("answer")
+		}
+		return p.refresh(p.status.ID)
 	}
-	return false
-}
-func (p *jigPanel) view(w, h int) string {
-	lines := strings.Split(ansi.Hardwrap(p.text, max(1, w-1), true), "\n")
-	rows := max(1, h-2)
-	start := min(p.offset, max(0, len(lines)-rows))
-	return strings.Join(lines[start:min(start+rows, len(lines))], "\n") + "\n" + ansi.Truncate("↑↓ Scroll   Esc Close", max(1, w-1), "")
+	r, ok := parseJig(value)
+	if !ok {
+		p.notice = jigHelp
+		return nil
+	}
+	p.typed = true
+	if r.op == "status" {
+		p.loaded = false
+	}
+	return p.run(r)
 }
 
-func jigSlashShortcut() bool {
-	_, configured := os.LookupEnv("JIG_HOST_STATE")
-	return !configured
+func (p *jigPanel) refresh(id string) tea.Cmd { return p.run(jigRequest{id: id}) }
+func (p *jigPanel) run(r jigRequest) tea.Cmd {
+	if p.busy || !p.local {
+		return nil
+	}
+	p.seq++
+	p.busy = r.op != "" && r.op != "status"
+	result := jigResult{seq: p.seq, write: p.busy}
+	state, dir := os.Getenv("JIG_HOST_STATE"), p.com.Workspace.WorkingDir()
+	return func() tea.Msg {
+		c, err := jigwire.Connect(state, dir)
+		if err != nil {
+			result.fault = "Jig unavailable · " + err.Error()
+			return result
+		}
+		id := r.id
+		if result.write {
+			id, err = r.post(c)
+			if err != nil {
+				result.notice = "Jig request failed · " + err.Error() + " · check status before retry"
+				return result
+			}
+			result.accepted = true
+			result.notice = "✓ Accepted"
+			if r.op == "start" {
+				result.notice = "✓ Started"
+			}
+			if r.typed {
+				result.notice = "Jig accepted " + id
+				if r.op == "start" {
+					result.notice = "Jig started " + id
+				}
+			}
+		}
+		var index struct{ Sessions []jigEntry }
+		if err = c.Do("GET", "/v1/sessions?workspace_id="+c.WorkspaceID, nil, &index); err != nil {
+			result.fault = "Jig unavailable · " + err.Error()
+			return result
+		}
+		result.sessions = index.Sessions
+		if id == "" && len(index.Sessions) > 0 {
+			id = index.Sessions[0].ID
+		}
+		if id != "" {
+			result.status, err = jigGet(c, id)
+			if err != nil {
+				result.fault = "Jig status failed · " + err.Error()
+			}
+		}
+		return result
+	}
+}
+func (p *jigPanel) receive(v jigResult) tea.Cmd {
+	if v.seq != p.seq {
+		return nil
+	}
+	p.busy = false
+	p.fault = v.fault
+	if v.notice != "" {
+		p.notice = v.notice
+	}
+	if v.accepted {
+		p.input.Reset()
+		p.setMode("")
+	}
+	if v.fault != "" {
+		p.choice = 0
+	}
+	if v.fault == "" && (!v.write || v.accepted) {
+		old := p.status
+		s := v.status
+		changed := old.ID != s.ID || old.Checkpoint != s.Checkpoint || old.Revision != s.Revision || old.promptID() != s.promptID()
+		if changed && p.mode != "start" {
+			p.setMode("")
+			p.offset, p.choice = 0, 0
+		}
+		p.sessions, p.status, p.loaded = v.sessions, s, true
+		if p.mode == "" && s.ID == "" {
+			p.setMode("start")
+		}
+		if p.mode == "" && s.Prompt != nil && s.Prompt.Kind == "question" {
+			p.setMode("answer")
+		}
+	}
+	delay := 2 * time.Second
+	if p.status.Active || v.accepted {
+		delay = 600 * time.Millisecond
+	}
+	if p.fault != "" {
+		delay = 4 * time.Second
+	}
+	return tea.Tick(delay, func(time.Time) tea.Msg { return jigTick(v.seq) })
+}
+func (s jigStatus) promptID() string {
+	if s.Prompt != nil {
+		return s.Prompt.ID
+	}
+	return ""
 }

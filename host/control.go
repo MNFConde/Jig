@@ -59,6 +59,7 @@ func (h *Host) handler() http.Handler {
 			"workflow_id": h.version, "capabilities": caps,
 		})
 	})
+	mux.HandleFunc("GET /v1/sessions", h.sessions)
 	mux.HandleFunc("GET /v1/sessions/{id}", h.status)
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/start", h.control)
@@ -91,6 +92,16 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	if err != nil || s.WorkDir != h.dir {
 		reject(w, 404)
+		return
+	}
+	task, err := h.task(r.Context(), id)
+	if err != nil {
+		reject(w, 503)
+		return
+	}
+	steps, err := h.steps(r.Context(), s)
+	if err != nil {
+		reject(w, 503)
 		return
 	}
 	var keys []string
@@ -129,6 +140,7 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 		"prompt": p, "step": step, "node": node, "verification": note, "diagnostic": s.Diagnostic,
 		"session_id": id, "revision": s.Revision, "checkpoint_id": s.CheckpointID,
 		"workflow_version": s.WorkflowVersion, "status": s.Status, "active": active,
+		"task": task, "steps": steps,
 		"usage":           h.usage(r.Context(), id),
 		"pending_actions": keys, "observation": observation, "operations": ops,
 	})

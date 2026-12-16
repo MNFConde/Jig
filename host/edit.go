@@ -17,6 +17,7 @@ import (
 )
 
 const sourceLimit = 64 << 10
+const editPreviewLimit = 256
 
 type editPolicy struct{ file, writer string }
 type snapshot struct {
@@ -62,6 +63,17 @@ func validSource(b []byte) bool {
 	return len(b) <= sourceLimit && utf8.Valid(b) && bytes.IndexByte(b, 0) < 0
 }
 
+func sourcePreview(data []byte) string {
+	if len(data) <= editPreviewLimit {
+		return string(data)
+	}
+	end := editPreviewLimit - len("…")
+	for end > 0 && !utf8.RuneStart(data[end]) {
+		end--
+	}
+	return string(data[:end]) + "…"
+}
+
 func (h *Host) sourcePrompt(node, prompt string) (snapshot, string, error) {
 	if h.edit.file == "" {
 		return snapshot{}, prompt, nil
@@ -103,7 +115,9 @@ func (h *Host) apply(ctx context.Context, s snapshot, text string) (string, erro
 		if !ok {
 			return "", errDenied
 		}
-		if _, err = h.ask(ctx, call.Session.ID, "approval", fmt.Sprintf("Replace once %q (%d bytes)", h.edit.file, len(data))); err != nil {
+		message := fmt.Sprintf("Replace once %q\nBefore: %d bytes\n%s\nAfter: %d bytes\n%s",
+			h.edit.file, len(s.data), sourcePreview(s.data), len(data), sourcePreview(data))
+		if _, err = h.ask(ctx, call.Session.ID, "approval", message); err != nil {
 			h.note(ctx, call.Session.ID, "Edit not approved")
 			return "", err
 		}
