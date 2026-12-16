@@ -30,6 +30,7 @@ type remote interface {
 }
 type remoteRun struct{ workspace, session, run string }
 type job struct {
+	child     *activeChild
 	prompt    *prompt
 	client    remote
 	target    remoteRun
@@ -187,10 +188,13 @@ func (h *Host) runNode(ctx context.Context, c core.ExternalCall, in workflow.Age
 		return "", context.Canceled
 	}
 	j.target, j.stop, j.client = target, stop, client
+	if h.interactive && in.Kind == workflow.KindAgent {
+		j.child = &activeChild{ID: childID(target.run), Step: in.Step, Node: taskPreview(in.NodeID), Task: taskPreview(in.StepTitle)}
+	}
 	h.mu.Unlock()
 	text, err := client.Run(ctx, ws, sid, target.run, prompt)
 	h.mu.Lock()
-	j.target, j.stop, j.client = remoteRun{}, nil, nil
+	j.target, j.stop, j.client, j.child = remoteRun{}, nil, nil, nil
 	cancelled := j.cancelled
 	h.mu.Unlock()
 	h.collect(client, target)

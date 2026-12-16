@@ -17,14 +17,15 @@ import (
 const timelineLimit = 16
 
 type timelineEntry struct {
-	Seq   int64  `json:"seq"`
-	Kind  string `json:"kind"`
-	Step  int    `json:"step"`
-	Node  string `json:"node,omitempty"`
-	Task  string `json:"task,omitempty"`
-	Reply string `json:"reply,omitempty"`
-	File  string `json:"file,omitempty"`
-	Check string `json:"check,omitempty"`
+	ChildID string `json:"child_id,omitempty"`
+	Seq     int64  `json:"seq"`
+	Kind    string `json:"kind"`
+	Step    int    `json:"step"`
+	Node    string `json:"node,omitempty"`
+	Task    string `json:"task,omitempty"`
+	Reply   string `json:"reply,omitempty"`
+	File    string `json:"file,omitempty"`
+	Check   string `json:"check,omitempty"`
 }
 
 // The random start request is a read capability, never a session selector
@@ -77,6 +78,16 @@ func (h *Host) timeline(w http.ResponseWriter, r *http.Request) {
 	for _, e := range events[:min(len(events), timelineLimit)] {
 		cursor = e.Seq
 		if entry, ok := h.projectEvent(e); ok {
+			if entry.Kind == "agent" {
+				entry.ChildID, err = h.completedChild(r.Context(), e)
+				if err != nil {
+					reject(w, 503)
+					return
+				}
+				if entry.ChildID == "" {
+					entry.Kind = "result"
+				}
+			}
 			entries = append(entries, entry)
 		}
 	}

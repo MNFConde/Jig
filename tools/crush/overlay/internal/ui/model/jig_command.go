@@ -15,9 +15,10 @@ type jigPrompt struct {
 	Kind, Text string
 }
 type jigStatus struct {
-	ID                                                        string `json:"session_id"`
-	Workflow                                                  string `json:"workflow_version"`
-	Checkpoint                                                string `json:"checkpoint_id"`
+	ActiveChild                                               *jigEvent `json:"active_child"`
+	ID                                                        string    `json:"session_id"`
+	Workflow                                                  string    `json:"workflow_version"`
+	Checkpoint                                                string    `json:"checkpoint_id"`
 	Status, Task, Node, Verification, Diagnostic, Observation string
 	Step                                                      int
 	Revision                                                  int64

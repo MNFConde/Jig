@@ -135,3 +135,41 @@ func TestJigTimelineFailureCardsAndFairRead(t *testing.T) {
 		}
 	}
 }
+
+func TestJigTimelineLiveChildSettlesInPlace(t *testing.T) {
+	u := jigEditorFixture(t)
+	u.chat.SetSize(100, 30)
+	sid, child := strings.Repeat("a", 32), strings.Repeat("c", 32)
+	r := u.jig.route("original")
+	q := jigReceipt{id: sid, start: "grant"}
+	r.feeds = []*jigFeed{{jigReceipt: q}}
+	event := jigEvent{ChildID: child, Node: "review", Step: 1, Task: "Inspect", Kind: "agent"}
+	s := jigStatus{ID: sid, Active: true, ActiveChild: &event}
+	v := jigResult{seq: u.jig.seq, status: s}
+	u.Update(v)
+	u.Update(v)
+	item, ok := u.chat.MessageItemAt(0).(*chat.AgentToolMessageItem)
+	if !ok || !item.Spinning() || u.chat.Len() != 1 {
+		t.Fatal("no single running child")
+	}
+	u.Update(jigResult{seq: u.jig.seq, fault: "disconnected"})
+	if u.chat.Len() != 0 {
+		t.Fatal("stale spinner")
+	}
+	u.Update(v)
+	item = u.chat.MessageItemAt(0).(*chat.AgentToolMessageItem)
+	event.Seq, event.Reply = 5, "accepted answer"
+	page := &jigPage{query: q, ID: sid, Cursor: 5, Events: []jigEvent{event}}
+	u.Update(jigResult{seq: u.jig.seq, status: jigStatus{ID: sid, Status: "paused"}, page: page})
+	if u.chat.Len() != 1 || u.chat.MessageItemAt(0) != item || item.Spinning() || !strings.Contains(ansi.Strip(item.Render(100)), "accepted answer") {
+		t.Fatal("child replaced or duplicated", item.Render(100))
+	}
+	// Recovery can recommit a cached phase under another durable sequence.
+	q.cursor = 5
+	event.Seq = 9
+	v = jigResult{seq: u.jig.seq, status: jigStatus{ID: sid, Status: "completed"}, page: &jigPage{query: q, ID: sid, Cursor: 9, Events: []jigEvent{event}}}
+	u.Update(v)
+	if u.chat.Len() != 1 || u.chat.MessageItemAt(0) != item {
+		t.Fatal("cached attempt redrawn")
+	}
+}

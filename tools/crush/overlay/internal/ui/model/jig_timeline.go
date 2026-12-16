@@ -17,12 +17,14 @@ type jigReceipt struct {
 	more              bool
 }
 type jigFeed struct {
+	live string
 	jigReceipt
 	items       []jigEvent
 	shown       int
 	unavailable bool
 }
 type jigEvent struct {
+	ChildID                              string `json:"child_id"`
 	Seq                                  int64
 	Step                                 int
 	Kind, Node, Task, Reply, File, Check string
@@ -111,6 +113,13 @@ func (f *jigFeed) accept(page *jigPage) {
 	f.unavailable = false
 }
 
+func (e jigEvent) cardID(parent string) string {
+	if e.Kind == "agent" && validJigID(e.ChildID) {
+		return "jig:" + parent + ":child:" + e.ChildID
+	}
+	return fmt.Sprintf("jig:%s:%d", parent, e.Seq)
+}
+
 func (m *UI) updateJigFeed(v jigResult) {
 	if d := v.delivery; d != nil && d.start && v.accepted && d.startID != "" && validJigID(v.acceptedID) {
 		d.route.feeds = append(d.route.feeds, &jigFeed{jigReceipt: jigReceipt{id: v.acceptedID, start: d.startID, more: true}})
@@ -119,30 +128,61 @@ func (m *UI) updateJigFeed(v jigResult) {
 	if r == nil {
 		return
 	}
-	follow := m.chat.Follow()
+	before := m.chat.Len()
 	for _, f := range r.feeds {
 		if v.page != nil {
 			f.accept(v.page)
 		}
-		// A native session reload replaces the transcript. Rehydrate from memory,
-		// but don't rebuild or collapse existing cards on ordinary refreshes.
-		if f.shown > 0 && m.chat.MessageItem(fmt.Sprintf("jig:%s:%d", f.id, f.items[f.shown-1].Seq)) == nil {
-			f.shown = 0
-		}
-		for _, e := range f.items[f.shown:] {
-			id := fmt.Sprintf("jig:%s:%d", f.id, e.Seq)
-			if m.chat.MessageItem(id) == nil {
-				m.chat.AppendMessages(m.jigCard(id, f.id, e))
-				if follow {
-					m.chat.ScrollToBottom()
-				}
-			}
-		}
-		f.shown = len(f.items)
+		m.restoreJigCards(f)
+		m.syncLiveChild(f, v.status)
+	}
+	if before != m.chat.Len() && m.chat.Follow() {
+		m.chat.ScrollToBottom()
 	}
 }
 
-func (m *UI) jigCard(id, parent string, e jigEvent) chat.MessageItem {
+func (m *UI) restoreJigCards(f *jigFeed) {
+	// Native session reload replaces the transcript. Rehydrate from memory,
+	// but don't rebuild or collapse existing cards on ordinary refreshes.
+	if f.shown > 0 && m.chat.MessageItem(f.items[f.shown-1].cardID(f.id)) == nil {
+		f.shown = 0
+	}
+	for _, e := range f.items[f.shown:] {
+		id := e.cardID(f.id)
+		item := m.chat.MessageItem(id)
+		if item == nil {
+			m.chat.AppendMessages(m.jigCard(id, f.id, e))
+		} else if child, ok := item.(*chat.AgentToolMessageItem); ok && f.live == id {
+			_, result := jigCardData(id, f.id, e)
+			child.SetResult(result)
+		}
+		if f.live == id {
+			f.live = ""
+		}
+	}
+	f.shown = len(f.items)
+}
+
+func (m *UI) syncLiveChild(f *jigFeed, s jigStatus) {
+	var live string
+	var e jigEvent
+	if s.ID == f.id && s.Active && s.ActiveChild != nil && validJigID(s.ActiveChild.ChildID) {
+		e = *s.ActiveChild
+		e.Kind = "agent"
+		live = e.cardID(f.id)
+	}
+	if f.live != "" && f.live != live {
+		m.chat.RemoveMessage(f.live)
+		f.live = ""
+	}
+	if live != "" && m.chat.MessageItem(live) == nil {
+		call, _ := jigCardData(live, f.id, e)
+		m.chat.AppendMessages(chat.NewAgentToolMessageItem(m.com.Styles, call, nil, false))
+		f.live = live
+	}
+}
+
+func jigCardData(id, parent string, e jigEvent) (message.ToolCall, *message.ToolResult) {
 	title := fmt.Sprintf("Jig %s · %d · %s · %s", shortVersion(parent), e.Step, e.Node, e.Task)
 	parts := strings.Split(strings.TrimSpace(e.File+" "+e.Check+" "+e.Reply), "\n")
 	for i := range parts {
@@ -161,6 +201,11 @@ func (m *UI) jigCard(id, parent string, e jigEvent) chat.MessageItem {
 	input, _ := json.Marshal(map[string]string{"prompt": jigClean(title)})
 	call := message.ToolCall{ID: id, Name: "agent", Input: string(input), Finished: true}
 	result := &message.ToolResult{ToolCallID: id, Name: call.Name, Content: content, IsError: failed}
+	return call, result
+}
+
+func (m *UI) jigCard(id, parent string, e jigEvent) chat.MessageItem {
+	call, result := jigCardData(id, parent, e)
 	if e.Kind != "agent" {
 		call.Name, result.Name = "jig_"+e.Kind, "jig_"+e.Kind
 		return chat.NewGenericToolMessageItem(m.com.Styles, call, result, false)

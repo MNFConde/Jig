@@ -89,8 +89,9 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 	j := h.jobs[id]
 	active := j != nil
 	var p *prompt
+	var child *activeChild
 	if active {
-		p = j.prompt
+		p, child = j.prompt, j.child
 	}
 	cancellable := active && j.stop != nil && !j.cancelled
 	s, err := h.service.Status(r.Context(), id)
@@ -145,7 +146,7 @@ func (h *Host) status(w http.ResponseWriter, r *http.Request) {
 		"prompt": p, "step": step, "node": node, "verification": note, "diagnostic": s.Diagnostic,
 		"session_id": id, "revision": s.Revision, "checkpoint_id": s.CheckpointID,
 		"workflow_version": s.WorkflowVersion, "status": s.Status, "active": active,
-		"task": task, "steps": steps,
+		"task": task, "steps": steps, "active_child": child,
 		"usage":           h.usage(r.Context(), id),
 		"pending_actions": keys, "observation": observation, "operations": ops,
 	})
