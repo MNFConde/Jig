@@ -71,7 +71,7 @@ func TestSessionIndexIsBoundedFilteredAndNewestFirst(t *testing.T) {
 		t.Fatalf("sessions = %#v", index["sessions"])
 	}
 	first, ok := items[0].(map[string]any)
-	if !ok || first["session_id"] != newer.ID || first["task"] != "newer task" || first["status"] != "ready" || first["pending"] != true {
+	if !ok || first["session_id"] != newer.ID || first["revision"] != float64(newer.Revision) || first["task"] != "newer task" || first["status"] != "ready" || first["pending"] != true {
 		t.Fatalf("newest session = %#v", items[0])
 	}
 	second, ok := items[1].(map[string]any)

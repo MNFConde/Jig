@@ -184,6 +184,9 @@ func (m *UI) receiveJig(v jigResult) tea.Cmd {
 	if v.seq != p.seq {
 		return nil
 	}
+	if d := v.delivery; d != nil && d.start && v.accepted && slices.ContainsFunc(d.route.feeds, func(f *jigFeed) bool { return f.start == d.startID }) {
+		return nil
+	}
 	old := p.status
 	tick := p.receive(v)
 	if d := v.delivery; d != nil {

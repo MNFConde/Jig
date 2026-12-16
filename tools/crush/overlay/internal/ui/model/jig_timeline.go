@@ -73,17 +73,17 @@ func (v *jigResult) loadPage(receipts []jigReceipt, workspace string, do func(st
 			}
 			q.status, q.revision = v.status.Status, v.status.Revision
 		} else {
-			var state string
+			var state jigEntry
 			for _, s := range v.sessions {
 				if s.ID == q.id {
-					state = s.Status
+					state = s
 					break
 				}
 			}
-			if !q.more && (state == "" || state == q.status) {
+			if !q.more && (state.ID == "" || state.Status == q.status && state.Revision == q.revision) {
 				continue
 			}
-			q.status = state
+			q.status, q.revision = state.Status, state.Revision
 		}
 		page := &jigPage{query: q}
 		body := map[string]any{"start_id": q.start, "workspace_id": workspace, "after": q.cursor}

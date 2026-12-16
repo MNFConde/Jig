@@ -33,7 +33,8 @@ func TestJigTimelineChatOwnershipAndReconnection(t *testing.T) {
 	}
 	v.loadPage(nil, "workspace", read)
 	u.Update(v)
-	if len(r.feeds) != 1 || !r.feeds[0].unavailable || u.chat.Len() != 0 || !strings.Contains(u.jigEditorLine(120), "待重连") {
+	u.Update(v) // replay of the same acknowledgement
+	if len(r.feeds) != 1 || len(r.runs) != 1 || !r.feeds[0].unavailable || u.chat.Len() != 0 || !strings.Contains(u.jigEditorLine(120), "待重连") {
 		t.Fatal("failed read lost its receipt")
 	}
 	v = jigResult{seq: u.jig.seq, status: v.status}
@@ -103,8 +104,19 @@ func TestJigTimelineNoPollingIdleOrWorkspaceOnlyRuns(t *testing.T) {
 	unexpected := func(string, string, any, any) error { t.Fatal("redundant read"); return nil }
 	v.loadPage([]jigReceipt{q}, "ws", unexpected)
 	v.status.ID = strings.Repeat("a", 32)
-	v.sessions = []jigEntry{{ID: id, Status: "paused"}}
+	if err := json.Unmarshal([]byte(`[{"session_id":"`+id+`","status":"paused","revision":4}]`), &v.sessions); err != nil {
+		t.Fatal(err)
+	}
 	v.loadPage([]jigReceipt{q}, "ws", unexpected)
+	// A background run can pause again between two refreshes.
+	if err := json.Unmarshal([]byte(`[{"session_id":"`+id+`","status":"paused","revision":8}]`), &v.sessions); err != nil {
+		t.Fatal(err)
+	}
+	v.loadPage([]jigReceipt{q}, "ws", func(_, _ string, _, _ any) error { return nil })
+	if v.page == nil || v.page.query.revision != 8 {
+		t.Fatal("background step missed")
+	}
+	v.page = nil
 	v.sessions[0].Status = "completed"
 	v.loadPage(nil, "ws", unexpected)
 	v.loadPage([]jigReceipt{q}, "ws", func(_, path string, _, _ any) error {

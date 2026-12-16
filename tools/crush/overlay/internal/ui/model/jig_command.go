@@ -28,6 +28,7 @@ type jigStatus struct {
 	Prompt                                                    *jigPrompt
 }
 type jigEntry struct {
+	Revision     int64
 	ID           string `json:"session_id"`
 	Task, Status string
 	Pending      bool

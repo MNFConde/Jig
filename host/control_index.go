@@ -17,10 +17,11 @@ const (
 )
 
 type indexedSession struct {
-	ID      string `json:"session_id"`
-	Task    string `json:"task"`
-	Status  string `json:"status"`
-	Pending bool   `json:"pending"`
+	Revision int64  `json:"revision"`
+	ID       string `json:"session_id"`
+	Task     string `json:"task"`
+	Status   string `json:"status"`
+	Pending  bool   `json:"pending"`
 }
 
 func (h *Host) sessions(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +29,7 @@ func (h *Host) sessions(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT s.session_id,s.status,
+	rows, err := h.db.QueryContext(r.Context(), `SELECT s.session_id,s.status,s.revision,
 		COALESCE((SELECT json_extract(e.data,'$.text') FROM events e
 			WHERE e.session_id=s.session_id AND e.event_type='message' ORDER BY e.seq LIMIT 1),'')
 		FROM sessions s WHERE s.work_dir=? ORDER BY s.rowid DESC LIMIT ?`, h.dir, sessionIndexLimit)
@@ -39,7 +40,7 @@ func (h *Host) sessions(w http.ResponseWriter, r *http.Request) {
 	items := make([]indexedSession, 0, sessionIndexLimit)
 	for rows.Next() {
 		var item indexedSession
-		if err := rows.Scan(&item.ID, &item.Status, &item.Task); err != nil {
+		if err := rows.Scan(&item.ID, &item.Status, &item.Revision, &item.Task); err != nil {
 			_ = rows.Close()
 			reject(w, 503)
 			return
