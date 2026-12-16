@@ -265,3 +265,37 @@ func socketDir(t *testing.T) string {
 	}
 	return path
 }
+
+// A timeline receipt is not a substitute for the transport credential.
+// Verify the outer authentication boundary without creating a listener.
+func TestTimelineRequiresSingleBearer(t *testing.T) {
+	const token = "test-only"
+	const receipt = "private-start-id"
+	calls := 0
+	handler := bearerHandler(token, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		data, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(data), receipt) {
+			t.Fatal("authorized body lost", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	good := "Bearer " + token
+	for _, auth := range [][]string{nil, {"Basic " + token}, {"Bearer  " + token}, {good, good}, {good}} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/sessions/example/timeline", strings.NewReader(`{"start_id":"`+receipt+`"}`))
+		for _, value := range auth {
+			r.Header.Add("Authorization", value)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if len(auth) == 1 && auth[0] == good {
+			if w.Code != http.StatusOK || calls != 1 {
+				t.Fatal("valid credential rejected", w.Code, calls)
+			}
+			continue
+		}
+		if w.Code != http.StatusUnauthorized || calls != 0 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "Bearer" || strings.Contains(w.Body.String(), receipt) || strings.Contains(w.Body.String(), token) {
+			t.Fatal("receipt authorized or exposed", w.Code, w.Header(), w.Body)
+		}
+	}
+}
