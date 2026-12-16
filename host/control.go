@@ -66,6 +66,7 @@ func (h *Host) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", h.sessions)
 	mux.HandleFunc("GET /v1/sessions/{id}", h.status)
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
+	mux.HandleFunc("POST /v1/sessions/{id}/timeline", h.timeline)
 	mux.HandleFunc("POST /v1/start", h.control)
 	mux.HandleFunc("POST /v1/sessions/{id}/{operation}", h.control)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -194,11 +195,15 @@ func (q request) valid(op, id string) bool {
 	return !recovery && (op == "continue" || op == "resume" || op == "cancel")
 }
 
+func (q request) fingerprint(op, id string) [sha256.Size]byte {
+	data, _ := json.Marshal([]any{op, id, q})
+	return sha256.Sum256(data)
+}
+
 // submit serializes request admission, never model execution. The unique
 // reservation survives disconnect and restart before any worker is launched.
 func (h *Host) submit(ctx context.Context, op, id string, q request) (string, int) {
-	data, _ := json.Marshal([]any{op, id, q})
-	digest := sha256.Sum256(data)
+	digest := q.fingerprint(op, id)
 	var previous string
 	var fingerprint []byte
 	err := h.db.QueryRowContext(ctx, "SELECT session_id,fingerprint FROM host_requests WHERE request_id=?", q.ID).Scan(&previous, &fingerprint)
