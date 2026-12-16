@@ -12,6 +12,7 @@ import (
 
 type jigTick uint64
 type jigResult struct {
+	page            *jigPage
 	delivery        *jigDelivery
 	acceptedID      string
 	seq             uint64
@@ -104,6 +105,7 @@ func (p *jigPanel) run(r jigRequest) tea.Cmd {
 	p.seq++
 	p.busy = r.op != "" && r.op != "status"
 	result := jigResult{delivery: r.delivery, seq: p.seq, write: p.busy}
+	receipts := p.receipts()
 	state, dir := os.Getenv("JIG_HOST_STATE"), p.com.Workspace.WorkingDir()
 	return func() tea.Msg {
 		c, err := jigwire.Connect(state, dir)
@@ -145,6 +147,9 @@ func (p *jigPanel) run(r jigRequest) tea.Cmd {
 			if err != nil {
 				result.fault = "Jig status failed · " + err.Error()
 			}
+		}
+		if result.fault == "" {
+			result.loadPage(receipts, c.WorkspaceID, c.Do)
 		}
 		return result
 	}

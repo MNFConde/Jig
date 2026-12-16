@@ -96,6 +96,9 @@ func (r jigRequest) post(c *jigwire.Client) (string, error) {
 	switch r.op {
 	case "start":
 		path = "/v1/start"
+		if r.delivery != nil && r.delivery.startID != "" {
+			q["request_id"] = r.delivery.startID
+		}
 		q["workflow_id"], q["task"] = c.WorkflowID, r.arg
 		if r.version != "" {
 			q["workflow_id"], q["selected"] = r.version, true

@@ -7,11 +7,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/google/uuid"
 )
 
 // The status panel is workspace-wide. Only explicit editor starts add a
 // destination to the originating chat, never a background status response.
 type jigRoute struct {
+	feeds        []*jigFeed
 	blocked      bool
 	runs         []string
 	target, note string
@@ -20,6 +22,7 @@ type jigRoute struct {
 const jigStart = "start"
 
 type jigDelivery struct {
+	startID     string
 	chat, draft string
 	route       *jigRoute
 	start       bool
@@ -85,6 +88,12 @@ func (m *UI) jigEditorLine(width int) string {
 			label = "启动 " + shortVersion(p.selected()) + " · Enter 提交首步"
 		default:
 			label = shortVersion(r.target) + " · " + p.editorAction(r.target)
+		}
+		for _, f := range r.feeds {
+			if f.unavailable {
+				label += " · 结果待重连"
+				break
+			}
 		}
 		if r.blocked {
 			label = r.note
@@ -164,6 +173,9 @@ func (m *UI) submitJig(raw string) (tea.Cmd, bool) {
 func (m *UI) sendJig(r *jigRoute, raw string, req jigRequest) tea.Cmd {
 	r.note = ""
 	req.delivery = &jigDelivery{chat: m.currentSessionID(), draft: raw, route: r, start: req.op == "start"}
+	if req.delivery.start {
+		req.delivery.startID = uuid.NewString()
+	}
 	return m.jig.run(req)
 }
 
@@ -192,6 +204,7 @@ func (m *UI) receiveJig(v jigResult) tea.Cmd {
 			m.handleTextareaHeightChange(height)
 		}
 	}
+	m.updateJigFeed(v)
 	// A peer may resolve this prompt while a local reply is still being typed.
 	if r := p.routes[m.currentSessionID()]; r != nil && r.target == v.status.ID && validJigID(r.target) && m.textarea.Value() != "" && (v.status.Status == "completed" || old.ID == r.target && old.promptID() != "" && old.promptID() != v.status.promptID()) {
 		r.blocked = true
