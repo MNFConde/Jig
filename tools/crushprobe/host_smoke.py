@@ -243,8 +243,8 @@ def write_workflow(path):
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: host_smoke.py CRUSH_BINARY JIG_HOST_BINARY")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: host_smoke.py CRUSH_BINARY JIG_HOST_BINARY [UI_TEST_BINARY]")
 
     crush_binary = Path(sys.argv[1]).resolve()
     host_binary = Path(sys.argv[2]).resolve()
@@ -254,6 +254,7 @@ def main():
         if not os.access(binary, os.X_OK):
             raise SystemExit(f"binary is not executable: {binary}")
 
+    probe = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
     model = ModelFixture()
     crush = None
     host = None
@@ -332,6 +333,7 @@ def main():
                         "-state", str(state_dir),
                         "-crush", str(crush_socket),
                         "-workflow", str(workflow_path),
+                        *(["-interactive"] if probe else []),
                     ],
                     cwd=workspace,
                     env=env,
@@ -414,6 +416,17 @@ def main():
                     time.sleep(0.2)
                 else:
                     raise TimeoutError(f"workflow did not complete within {POLL_SECONDS}s: {last_status!r}")
+
+                if probe:
+                    result = subprocess.run(
+                        [str(probe), "-test.run=^TestJigConversationProbe$", "-test.v"],
+                        env=dict(env, JIG_HOST_STATE=str(state_dir), JIG_PROBE_WORKSPACE=str(workspace)),
+                        cwd=workspace, timeout=45, stdout=subprocess.PIPE, text=True,
+                    )
+                    print(result.stdout, end="")
+                    result.check_returncode()
+                    if "--- PASS: TestJigConversationProbe " not in result.stdout:
+                        raise AssertionError("conversation probe missing or skipped")
 
                 with model.lock:
                     call_count = len(model.requests)
